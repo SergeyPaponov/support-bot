@@ -23,6 +23,7 @@ type Options = {
 };
 function fixture(options: Options = {}) {
   const config = readConfig({
+    LOG_DESTINATION: 'stdout',
     SERVER_API_KEY: 'synthetic-transaction-only-server-key', APIC_PLATFORM_URL: 'https://analytics.example',
     APIC_ANALYTICS_SERVICE: 'analytics', APIC_ORG: 'dev', APIC_CATALOG: 'internal', APIC_TOKEN: 'synthetic-apic-secret',
     APIC_SPEC_URL_TEMPLATE: 'https://management.example/api/catalogs/{org}/{catalog}/apis/{apiId}/document',

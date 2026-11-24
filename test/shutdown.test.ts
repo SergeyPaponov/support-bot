@@ -16,17 +16,18 @@ function shutdownFixture(initializing = false) {
   const lifecycle = new Lifecycle();
   if (!initializing) lifecycle.markReady();
   const logs = captureLogs(); const signals = new EventEmitter();
+  const ended = deferred<number>();
   const exits: number[] = []; let closes = 0, destroys = 0, schedules = 0, cancelled = false, delay = 0;
   let closed: () => void = () => {};
   let deadline: () => void = () => {};
-  const controller = installShutdown({ lifecycle, logger: logs.logger, timeoutMs: 90000, signals, exit: code => exits.push(code),
+  const controller = installShutdown({ lifecycle, logger: logs.logger, timeoutMs: 90000, signals, exit: code => { exits.push(code); ended.resolve(code); },
     server: {
       close(callback) { closes++; closed = () => callback?.(); return this as Server; },
       closeAllConnections() { destroys++; },
     },
     schedule(callback, ms) { schedules++; deadline = callback; delay = ms; return () => { cancelled = true; }; },
   });
-  return { lifecycle, logs, signals, exits, controller, closed: () => closed(), deadline: () => deadline(),
+  return { lifecycle, logs, signals, exits, controller, ended: ended.promise, closed: () => closed(), deadline: () => deadline(),
     state: () => ({ closes, destroys, schedules, cancelled, delay }) };
 }
 
@@ -39,7 +40,7 @@ test('SIGTERM drains synchronously; repeated signals do not restart the budget; 
     assert.deepEqual(f.state(), { closes: 1, destroys: 0, schedules: 1, cancelled: false, delay: 90000 });
     f.closed(); await Promise.resolve();
     assert.deepEqual(f.exits, [], 'closing HTTP must not discard disconnected active analysis');
-    release(); release(); await Promise.resolve();
+    release(); release(); await f.ended;
     assert.deepEqual(f.exits, [0]); assert.equal(f.state().cancelled, true);
     f.deadline(); f.signals.emit('SIGINT');
     assert.equal(f.state().destroys, 0); assert.deepEqual(f.exits, [0]);
@@ -53,7 +54,7 @@ test('shutdown waits for HTTP response completion even after analysis is idle', 
   try {
     f.signals.emit('SIGINT'); await Promise.resolve();
     assert.deepEqual(f.exits, []);
-    f.closed(); assert.deepEqual(f.exits, [0]);
+    f.closed(); await f.ended; assert.deepEqual(f.exits, [0]);
   } finally { f.controller.dispose(); }
 });
 
@@ -63,11 +64,12 @@ test('deadline alone forces closeAllConnections and failure exit exactly once', 
     f.signals.emit('SIGTERM'); await Promise.resolve();
     assert.equal(f.state().destroys, 0); assert.deepEqual(f.exits, []);
     f.deadline(); f.deadline(); f.signals.emit('SIGTERM');
+    await f.ended;
     assert.equal(f.state().destroys, 1); assert.deepEqual(f.exits, [1]);
     release(); f.closed(); await Promise.resolve();
     assert.deepEqual(f.exits, [1]);
     assert.deepEqual(f.logs.records().map(r => r.event), ['shutdown_started', 'shutdown_timeout']);
-    assert.equal(f.logs.err.length, 1);
+    assert.equal(f.logs.records().filter(r => r.event === 'shutdown_timeout' && r.level === 'error').length, 1);
     assert.equal(f.logs.records().at(-1).errorCode, 'SHUTDOWN_TIMEOUT');
   } finally { f.controller.dispose(); }
 });
@@ -77,7 +79,7 @@ test('SIGTERM during initialization cannot transition back to ready', async () =
   try {
     f.signals.emit('SIGTERM');
     assert.equal(f.lifecycle.markReady(), false); assert.equal(f.lifecycle.ready, false);
-    f.closed(); await Promise.resolve();
+    f.closed(); await f.ended;
     assert.deepEqual(f.exits, [0]); assert.equal(f.state().destroys, 0);
   } finally { f.controller.dispose(); }
 });
@@ -89,6 +91,7 @@ test('production runtime: REST in-flight analysis completes after real SIGTERM w
     if (req.url?.startsWith('/analytics/')) { res.end(JSON.stringify({ total: 1, events: [{ id: 'event-1', event: {
       global_transaction_id: input.transactionId, datetime: new URL(req.url, 'http://localhost').searchParams.get('end'), status: 400,
       api_ref: 'payments:1.0', org_name: 'org', catalog_name: 'catalog',
+      customerId: sensitive[6], request_body: { accountNumber: sensitive[7] },
     } }] })); return; }
     if (req.url?.startsWith('/spec/')) { res.end(JSON.stringify({ openapi: '3.0.3', info: { version: '1.0', 'x-ibm-name': 'payments' }, paths: {} })); return; }
     if (req.url === '/llm') {
@@ -137,7 +140,8 @@ test('production runtime: REST in-flight analysis completes after real SIGTERM w
   assert.deepEqual(await exit, [0, null]);
   // close waits for stdout/stderr pipes too, unlike exit.
   await close;
-  const records = stdout.trim().split('\n').map(line => JSON.parse(line));
+  const records = stdout.trim().split('\n').map(line => JSON.parse(line)).filter(r =>
+    ['startup', 'ready', 'shutdown_started', 'analysis_completed', 'shutdown_completed'].includes(r.event));
   assert.deepEqual(records.map(r => r.event), ['startup', 'ready', 'shutdown_started', 'analysis_completed', 'shutdown_completed']);
   assert.equal(records[3].interface, 'REST'); assert.equal(stderr, '');
   for (const value of sensitive) assert.ok(!(stdout + stderr).includes(value));
@@ -150,7 +154,9 @@ for (const failure of ['config', 'policy']) test(`production ${failure} startup 
   let stdout = '', stderr = '';
   child.stdout.on('data', chunk => { stdout += chunk; }); child.stderr.on('data', chunk => { stderr += chunk; });
   const result = await once(child, 'close'); assert.deepEqual(result, [1, null]);
-  assert.equal(JSON.parse(stdout).event, 'startup');
-  assert.equal(JSON.parse(stderr).event, 'startup_failed'); assert.equal(JSON.parse(stderr).errorCode, 'STARTUP_FAILED');
+  const records = stdout.trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(records[0].event, 'startup');
+  assert.equal(records.at(-1).event, 'startup_failed'); assert.equal(records.at(-1).errorCode, 'STARTUP_FAILED');
+  assert.equal(records.at(-1).level, 'fatal'); assert.equal(stderr, '');
   for (const value of sensitive) assert.ok(!(stdout + stderr).includes(value));
 });

@@ -1,4 +1,4 @@
-// Run after building the image: node scripts/container-smoke.mjs support-bot:wp2
+// Run after building: node scripts/container-smoke.mjs support-bot:wp2 [non-root-uid]
 // All credentials and upstream responses in this harness are synthetic.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -8,7 +8,9 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 const image = process.argv[2] ?? 'support-bot:wp2';
-const uid = '1000770001';
+const uid = process.argv[3] ?? '1000770001';
+assert.match(uid, /^[1-9][0-9]{0,9}$/);
+assert.ok(Number(uid) <= 4294967294, 'smoke UID must be a valid non-root UID');
 const temp = mkdtempSync(join(tmpdir(), 'support-bot-container-'));
 chmodSync(temp, 0o755);
 const containers = [];
@@ -23,28 +25,31 @@ const env = {
   APIC_SPEC_URL_TEMPLATE: 'http://127.0.0.1:3999/spec/{apiId}', APIC_TOKEN: 'wp2-synthetic-apic-token',
   LLM_URL: 'http://127.0.0.1:3999/llm', LLM_API_KEY: 'wp2-synthetic-llm-token', LLM_MODEL: 'mock-model',
   NO_PROXY: '127.0.0.1,localhost,::1',
+  LOG_DESTINATION: 'both', LOG_DIR: '/var/log/support-bot',
 };
 function run(mountedPolicy) {
   const name = 'support-bot-wp2-' + randomUUID().slice(0, 8);
   const args = ['run', '-d', '--name', name, '--user', uid + ':0', '--read-only', '--cap-drop', 'ALL',
-    '--security-opt', 'no-new-privileges', '--memory', '1g', '--cpus', '1'];
+    '--security-opt', 'no-new-privileges', '--memory', '1g', '--cpus', '1',
+    '--tmpfs', '/var/log/support-bot:rw,nosuid,noexec,size=33554432,mode=1777'];
   for (const [key, value] of Object.entries(env)) args.push('-e', `${key}=${value}`);
   if (mountedPolicy) args.push('--mount', `type=bind,src=${mountedPolicy},dst=/etc/support-bot/sanitization-policy.json,readonly`,
     '-e', 'DATA_POLICY_FILE=/etc/support-bot/sanitization-policy.json');
   args.push(image);
-  docker(args); containers.push(name); return name;
+  containers.push(name); docker(args); return name;
 }
 // This code is passed on stdin, never copied into the production image.
 const fixture = String.raw`
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { loadPolicy } from './dist/src/sanitization/policy.js';
 
-assert.equal(process.getuid(), 1000770001);
+assert.equal(process.getuid(), ${uid});
 assert.equal(Number(process.versions.node.split('.')[0]), 24);
 assert.throws(() => accessSync('/opt/support-bot', constants.W_OK));
+accessSync(process.env.LOG_DIR, constants.W_OK);
 for (const path of ['.env', '.npmrc', '.git', 'src', 'test', 'dist/test', 'node_modules/typescript', 'node_modules/tsx', '/run/secrets/proxy_ca'])
   assert.equal(existsSync(path), false, path + ' must not be in the runtime filesystem');
 const builtIn = JSON.parse(readFileSync('./config/sanitization-policy.json', 'utf8'));
@@ -99,7 +104,20 @@ try {
   assert.equal(JSON.stringify(result).includes(raw),false);
   const removed=await fetch('http://127.0.0.1:3000/mcp',{method:'POST',headers,body:'{}'});
   assert.equal(removed.status,404);
-  console.log((external?'Mounted':'Built-in')+' policy: loaded; REST + local validation + removed MCP endpoint + arbitrary UID/read-only filesystem: PASS');
+  await removed.text();
+  await new Promise(r=>setTimeout(r,200));
+  const files = readdirSync(process.env.LOG_DIR).filter(n=>/^support-bot\.log(?:\.[1-4])?$/.test(n));
+  assert.ok(files.length >= 1 && files.length <= 5);
+  let total = 0;
+  for (const file of files) {
+    const path = process.env.LOG_DIR + '/' + file;
+    const size = statSync(path).size; total += size; assert.ok(size <= 5242880);
+    const text = readFileSync(path,'utf8');
+    for (const line of text.trim().split('\n')) JSON.parse(line);
+    for (const secret of [raw, process.env.APIC_TOKEN, process.env.LLM_API_KEY, process.env.SERVER_API_KEY]) assert.equal(text.includes(secret),false);
+  }
+  assert.ok(total <= 26214400);
+  console.log((external?'Mounted':'Built-in')+' policy: loaded; REST + local validation + removed MCP endpoint + arbitrary UID/read-only filesystem + writable masked JSONL logs: PASS');
 } finally {upstream.closeAllConnections();await new Promise(r=>upstream.close(r));}
 `;
 try {

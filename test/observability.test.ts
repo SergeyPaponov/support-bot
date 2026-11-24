@@ -19,33 +19,36 @@ async function serve(analyzer = mockAnalyzer().analyzer, lifecycle?: Lifecycle) 
   } };
 }
 
-test('JSON logger emits only allowed fields/tokens, generated IDs, deterministic durations and correct streams', () => {
+test('JSON logger emits only allowed operational fields/tokens, generated IDs and deterministic durations', async () => {
   const out: string[] = [], err: string[] = []; let now = 100;
-  const logger = createLogger({ stdout: l => out.push(l), stderr: l => err.push(l), now: () => now, timestamp: () => new Date('2026-11-01T00:00:00Z') });
+  const logger = createLogger({ config: { LOG_DESTINATION: 'stdout' }, stdout: l => { out.push(l); }, stderr: l => { err.push(l); }, now: () => now, timestamp: () => new Date('2026-11-01T00:00:00Z') });
   const log = logger.operation('REST'); now = 125;
   log.log('analysis_completed', 'success');
   log.log('analysis_failed', 'failure', sensitive.join('\n'));
   log.log('analysis_failed', 'failure', { toJSON() { throw new Error('Must not serialize untrusted data'); } });
+  await logger.flush();
   const record = JSON.parse(out[0]!);
-  assert.deepEqual(Object.keys(record), ['timestamp', 'level', 'event', 'requestId', 'interface', 'durationMs', 'outcome', 'errorCode']);
+  assert.deepEqual(Object.keys(record).sort(), ['timestamp', 'level', 'event', 'requestId', 'interface', 'durationMs', 'outcome', 'errorCode'].sort());
   assert.equal(record.timestamp, '2026-11-01T00:00:00.000Z');
   assert.equal(record.durationMs, 25); assert.equal(record.errorCode, null); assert.equal(record.level, 'info');
   assert.match(record.requestId, /^[0-9a-f-]{36}$/);
-  assert.equal(err.length, 2);
-  for (const line of err) { assert.equal(JSON.parse(line).level, 'error'); assert.equal(JSON.parse(line).errorCode, 'INTERNAL_ERROR'); }
+  assert.equal(err.length, 0);
+  for (const line of out.slice(1)) { assert.equal(JSON.parse(line).level, 'error'); assert.equal(JSON.parse(line).errorCode, 'INTERNAL_ERROR'); }
   assert.equal(safeErrorCode(new ServiceError(sensitive[0]!, sensitive.join(' '))), 'INTERNAL_ERROR');
   assert.equal(safeErrorCode(new Error(sensitive.join(' '))), 'INTERNAL_ERROR');
   // Runtime bypass of TS types still cannot inject content into token fields.
   const unsafe = logger.operation(sensitive[0] as 'REST');
   unsafe.log(sensitive[1] as 'analysis_failed', sensitive[2] as 'failure', sensitive[3]);
   unsafe.log('analysis_failed', 'failure', 'UPSTREAM_HTTP_ERROR');
-  assert.equal(JSON.parse(err.at(-1)!).errorCode, 'UPSTREAM_HTTP_ERROR');
-  assert.notEqual(JSON.parse(err.at(-1)!).requestId, record.requestId);
+  await logger.flush();
+  assert.equal(JSON.parse(out.at(-1)!).errorCode, 'UPSTREAM_HTTP_ERROR');
+  assert.notEqual(JSON.parse(out.at(-1)!).requestId, record.requestId);
   assertSafe([...out, ...err].join(''));
+  await logger.close();
 });
 
 test('broken logging sink cannot change request behavior', () => {
-  const logger = createLogger({ stdout() { throw new Error('sink'); }, stderr() { throw new Error('sink'); } });
+  const logger = createLogger({ config: { LOG_DESTINATION: 'stdout' }, stdout() { throw new Error('sink'); }, stderr() { throw new Error('sink'); } });
   assert.doesNotThrow(() => logger.operation('REST').log('analysis_failed', 'failure', 'INTERNAL_ERROR'));
 });
 
@@ -60,7 +63,7 @@ for (const fail of [false, true]) test(`REST ${fail ? 'failure' : 'success'} has
     assert.equal(records[0].interface, 'REST');
     assert.equal(records[0].event, fail ? 'analysis_failed' : 'analysis_completed');
     assert.equal(records[0].errorCode, fail ? 'UPSTREAM_UNAVAILABLE' : null);
-    assert.equal(fail ? app.logs.err.length : app.logs.out.length, 1);
+    assert.equal(app.logs.err.length, 0);
     assertSafe(app.logs.text());
   } finally { await app.close(); }
 });

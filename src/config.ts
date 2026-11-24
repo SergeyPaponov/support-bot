@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { loggingConfigSchema } from './observability/config.js';
 
 const endpoint = z.string().url().superRefine((value, ctx) => {
   const url = new URL(value.replaceAll('{apiId}', 'api'));
@@ -28,7 +29,7 @@ const configSchema = z.object({
   MAX_CONCURRENT_ANALYSES: z.coerce.number().int().min(1).max(50).default(4),
   SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(1).max(2147483647).default(90000),
   DATA_POLICY_FILE: z.string().min(1).optional(),
-});
+}).merge(loggingConfigSchema);
 export type Config = z.infer<typeof configSchema>;
 export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const result = configSchema.safeParse(env);

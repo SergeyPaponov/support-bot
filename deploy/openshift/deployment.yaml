@@ -47,6 +47,9 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
+          volumeMounts:
+            - name: application-logs
+              mountPath: /var/log/support-bot
           startupProbe:
             httpGet:
               path: /healthz
@@ -68,3 +71,7 @@ spec:
             periodSeconds: 5
             timeoutSeconds: 2
             failureThreshold: 3
+      volumes:
+        - name: application-logs
+          emptyDir:
+            sizeLimit: 32Mi

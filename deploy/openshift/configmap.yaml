@@ -18,6 +18,17 @@ data:
   UPSTREAM_TIMEOUT_MS: "20000"
   MAX_CONCURRENT_ANALYSES: "4"
   SHUTDOWN_TIMEOUT_MS: "90000"
+  LOG_LEVEL: "debug"
+  LOG_DESTINATION: "both"
+  LOG_DIR: "/var/log/support-bot"
+  LOG_FILE_NAME: "support-bot.log"
+  LOG_MAX_FILE_SIZE_BYTES: "5242880"
+  LOG_MAX_FILES: "5"
+  LOG_FUNCTION_TRACE: "true"
+  LOG_HTTP_BODY: "all"
+  LOG_HTTP_BODY_MAX_BYTES: "65536"
+  LOG_INCLUDE_STACK: "true"
+  LLM_MAX_RESPONSE_BYTES: "2097152"
   NO_PROXY: "localhost,127.0.0.1,::1,.svc,.cluster.local"
   # DATA_POLICY_FILE is deliberately absent: default policy is in the image.
   # Add corporate HTTP_PROXY/HTTPS_PROXY without credentials here only if needed.

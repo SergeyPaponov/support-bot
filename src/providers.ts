@@ -5,6 +5,10 @@ import { ServiceError, type AnalyticsSearchInput, type LogEntry } from './contra
 import { parseJson, requestText, type Fetch } from './http.js';
 import { getApiConnectEvents } from './apic-analytics.js';
 import { transactionApiIdentity, type ApiIdentity } from './api-identity.js';
+import { traceFunction } from './observability/tracing.js';
+import { rememberSensitive } from './observability/context.js';
+
+const identifyApi = traceFunction('api-identity', 'transactionApiIdentity', transactionApiIdentity);
 
 const objectSchema = z.record(z.unknown());
 const apiListSchema = z.object({
@@ -12,7 +16,11 @@ const apiListSchema = z.object({
   results: z.array(z.object({ id: z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,199}$/), name: z.string().min(1), version: z.string().min(1) })).max(100),
 });
 export class Providers {
-  constructor(private config: Config, private fetcher: Fetch = fetch) {}
+  constructor(private config: Config, private fetcher: Fetch = fetch) {
+    this.apiConnectEvents = traceFunction('providers', 'apiConnectEvents', this.apiConnectEvents);
+    this.resolveTransactionApi = traceFunction('providers', 'resolveTransactionApi', this.resolveTransactionApi);
+    this.spec = traceFunction('providers', 'spec', this.spec);
+  }
   private get(name: string, url: string, token: string, accept = 'application/json, application/yaml, text/yaml') {
     return requestText(this.fetcher, name, url, { headers: { authorization: `Bearer ${token}`, accept } }, this.config.UPSTREAM_TIMEOUT_MS);
   }
@@ -32,7 +40,9 @@ export class Providers {
     return url;
   }
   async resolveTransactionApi(logs: LogEntry[]) {
-    const identity = transactionApiIdentity(logs, this.config);
+    const identity = identifyApi(logs, this.config);
+    rememberSensitive(identity.name);
+    if (identity.apiRef) rememberSensitive(identity.apiRef);
     if (identity.apiRef) return { apiId: identity.apiRef, identity };
     const derived = this.config.APIC_SPEC_URL_TEMPLATE.replace(/\/\{apiId\}\/document(?=\?|$)/, '/{apiName}');
     const template = this.config.APIC_API_LIST_URL_TEMPLATE ??
@@ -68,6 +78,7 @@ export class Providers {
     throw new ServiceError('UPSTREAM_INVALID_RESPONSE', 'API Connect API list is incomplete or exceeds the pagination budget', 502);
   }
   async spec(apiId: string, identity?: ApiIdentity): Promise<Record<string, unknown>> {
+    rememberSensitive(apiId);
     const url = identity ? this.identityUrl(this.config.APIC_SPEC_URL_TEMPLATE, identity, 'apiId', apiId).href :
       this.config.APIC_SPEC_URL_TEMPLATE.replaceAll('{org}', encodeURIComponent(this.config.APIC_ORG))
         .replaceAll('{catalog}', encodeURIComponent(this.config.APIC_CATALOG)).replaceAll('{apiId}', encodeURIComponent(apiId));

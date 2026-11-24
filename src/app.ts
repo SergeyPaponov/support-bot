@@ -6,6 +6,9 @@ import { Analyzer } from './analyzer.js';
 import { transactionAnalysisInput, ServiceError } from './contracts.js';
 import { Lifecycle } from './lifecycle.js';
 import { createLogger, safeErrorCode, type Logger } from './logger.js';
+import { incomingHttp } from './observability/http.js';
+import { getLogContext, setTransactionContext } from './observability/context.js';
+import { traceFunction } from './observability/tracing.js';
 
 function publicError(error: unknown) {
   if (error instanceof ZodError) return { status: 400, error: { code: 'INVALID_INPUT', message: 'Invalid request fields', details: error.issues.map(i => ({ path: i.path.join('.'), message: i.message })) } };
@@ -16,12 +19,14 @@ export function createApp(config: Config, analyzer: Pick<Analyzer, 'analyzeTrans
   lifecycle?: Lifecycle; logger?: Logger;
 } = {}) {
   const lifecycle = options.lifecycle ?? new Lifecycle();
-  const logger = options.logger ?? createLogger();
+  const secrets = [config.SERVER_API_KEY, config.APIC_TOKEN, config.LLM_API_KEY];
+  const logger = options.logger ?? createLogger({ config, knownSecrets: secrets });
   // Standalone embeddings retain their existing behavior after synchronous initialization.
   // The production entrypoint injects a state and marks it ready only after listening.
   if (!options.lifecycle) lifecycle.markReady();
   const app = express();
   app.disable('x-powered-by');
+  app.use(incomingHttp(logger, secrets));
   app.get('/healthz', (_req, res) => res.json({ status: 'ok' }));
   app.get('/readyz', (_req, res) => res.status(lifecycle.ready ? 200 : 503).json({ status: lifecycle.ready ? 'ready' : 'not_ready' }));
   function attempt() {
@@ -47,31 +52,49 @@ export function createApp(config: Config, analyzer: Pick<Analyzer, 'analyzeTrans
     }
     next();
   });
-  async function analyze(raw: unknown, record: ReturnType<typeof attempt>) {
-    let release: (() => void) | undefined;
+  const analyze = traceFunction('app', 'analyzeHttpRequest', async function(raw: unknown, record: ReturnType<typeof attempt>) {
     try {
-      release = lifecycle.acquire();
-      const result = await analyzer.analyzeTransaction(transactionAnalysisInput.parse(raw));
+      const input = transactionAnalysisInput.parse(raw);
+      setTransactionContext(input.transaction_id);
+      const result = await analyzer.analyzeTransaction(input);
       record.finish(); return result;
     } catch (error) {
-      record.finish(safeErrorCode(error)); throw error;
-    } finally { release?.(); }
-  }
-  app.use((req, res, next) => {
+      const code = safeErrorCode(error);
+      const context = getLogContext(); if (context) context.http.errorCode = code;
+      record.finish(code); throw error;
+    }
+  });
+  app.use(traceFunction('app', 'authenticate', (req: Request, res: Response, next: NextFunction) => {
     // No browser origins are enabled. API clients use bearer authentication.
     if (req.headers.origin) { res.status(403).json({ error: { code: 'ORIGIN_FORBIDDEN', message: 'Browser origins are not enabled' } }); return; }
     const actual = createHash('sha256').update(req.headers.authorization ?? '').digest();
     const expected = createHash('sha256').update(`Bearer ${config.SERVER_API_KEY}`).digest();
     if (!timingSafeEqual(actual, expected)) { res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Bearer authentication required' } }); return; }
     next();
-  });
+  }));
   app.use(express.json({ limit: '32kb' }));
-  app.post('/api/analyze', async (req, res) => {
-    try { res.json(await analyze(req.body, requestAttempts.get(req) ?? attempt())); }
-    catch (error) { const result = publicError(error); res.status(result.status).json({ error: result.error }); }
+  const handleAnalysis = traceFunction('app', 'handleAnalysis', async (req: Request, res: Response) => {
+    res.json(await analyze(req.body, requestAttempts.get(req) ?? attempt()));
+  });
+  app.post('/api/analyze', async (req: Request, res: Response) => {
+    let release: (() => void) | undefined;
+    try {
+      release = lifecycle.acquire();
+      await handleAnalysis(req, res);
+    } catch (error) {
+      const code = safeErrorCode(error), context = getLogContext();
+      if (context) context.http.errorCode = code;
+      requestAttempts.get(req)?.finish(code);
+      const result = publicError(error); res.status(result.status).json({ error: result.error });
+    } finally {
+      // Include final handler trace/response logging in the in-flight lease, also
+      // when the client disconnected and server.close() has already completed.
+      release?.();
+    }
   });
   app.use((error: unknown, req: Request, res: Response, _next: NextFunction) => {
     const status = (error as { status?: number })?.status;
+    const context = getLogContext(); if (context) context.http.errorCode = 'INVALID_BODY';
     requestAttempts.get(req)?.finish('INVALID_BODY');
     res.status(status === 413 ? 413 : 400).json({ error: { code: 'INVALID_BODY', message: 'Invalid or oversized JSON body' } });
   });

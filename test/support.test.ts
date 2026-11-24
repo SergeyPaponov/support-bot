@@ -9,6 +9,7 @@ import { requestText, type Fetch } from '../src/http.js';
 import { redact } from '../src/redact.js';
 
 const config = readConfig({
+  LOG_DESTINATION: 'stdout',
   SERVER_API_KEY: 'test-server-key-at-least-24-chars', APIC_PLATFORM_URL: 'https://analytics.example',
   APIC_ANALYTICS_SERVICE: 'analytics', APIC_ORG: 'provider-org', APIC_CATALOG: 'sandbox', APIC_SPEC_URL_TEMPLATE: 'https://apic.example/apis/{apiId}/document',
   APIC_TOKEN: 'apic-credential-123', LLM_URL: 'https://llm.example/v1/chat/completions', LLM_API_KEY: 'llm-credential-123', LLM_MODEL: 'test-model',

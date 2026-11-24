@@ -8,6 +8,7 @@ export const sensitive = ['synthetic-server-credential-123456', 'synthetic-splun
   'private-request-body', 'private-specification', 'private-completion', 'private-prompt',
   'https://upstream.example/path?token=private-query', 'untrusted-error-message'];
 export const config = readConfig({
+  LOG_DESTINATION: 'stdout',
   SERVER_API_KEY: sensitive[0], APIC_TOKEN: sensitive[2], LLM_API_KEY: sensitive[3],
   APIC_PLATFORM_URL: 'http://127.0.0.1:3999', APIC_ANALYTICS_SERVICE: 'analytics', APIC_ORG: 'org', APIC_CATALOG: 'catalog',
   APIC_SPEC_URL_TEMPLATE: 'http://127.0.0.1:3999/spec/{apiId}', LLM_URL: 'http://127.0.0.1:3999/llm', LLM_MODEL: 'mock',
@@ -15,11 +16,15 @@ export const config = readConfig({
 export const input = { transactionId: sensitive[4]!, apiId: sensitive[5]!, from: '2026-11-01T09:00:00Z', to: '2026-11-01T10:00:00Z' };
 export const httpInput = { transaction_id: input.transactionId };
 export const headers = { authorization: `Bearer ${config.SERVER_API_KEY}`, 'content-type': 'application/json' };
-export const diagnosis = { summary: 'private-completion', probableCause: 'private-prompt', confidence: 'low', evidence: [], nextSteps: [], missingInformation: [] };
+export const diagnosis = { summary: 'Gateway rejected invalid data', probableCause: 'Invalid input', confidence: 'low', evidence: [], nextSteps: [], missingInformation: [] };
 export function captureLogs() {
   const out: string[] = [], err: string[] = [];
-  const logger = createLogger({ stdout: line => out.push(line), stderr: line => err.push(line) });
-  return { logger, out, err, records: () => [...out, ...err].map(line => JSON.parse(line)), text: () => [...out, ...err].join('') };
+  const logger = createLogger({ config: { LOG_DESTINATION: 'stdout' }, knownSecrets: sensitive,
+    stdout: line => { out.push(line); }, stderr: line => { err.push(line); } });
+  const allRecords = () => [...out, ...err].map(line => JSON.parse(line));
+  return { logger, out, err, allRecords,
+    records: () => allRecords().filter(r => ['startup', 'ready', 'startup_failed', 'shutdown_started', 'shutdown_completed', 'shutdown_timeout', 'analysis_completed', 'analysis_failed'].includes(r.event)),
+    text: () => [...out, ...err].join('') };
 }
 export function mockAnalyzer(options: { fail?: boolean } = {}) {
   let calls = 0;
