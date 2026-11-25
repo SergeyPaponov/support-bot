@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import type { Config } from './config.js';
 import { ServiceError, type AnalyticsSearchInput, type LogEntry } from './contracts.js';
-import { parseJson, requestText, type Fetch } from './http.js';
+import { parseJson, type Fetch } from './http.js';
+import { requestApicText, type ApicTokenProvider } from './apic-auth.js';
 
 const pageSchema = z.object({
   total: z.number().int().nonnegative(),
@@ -14,7 +15,7 @@ const datetimeSchema = z.string().datetime({ offset: true });
  * Contract: IBM apidocs v10/10.0.8.LATEST/apis.js, events_catalogList.
  * Never follow pagination URLs from upstream: keep token and requests on this origin.
  */
-export async function getApiConnectEvents(config: Config, input: AnalyticsSearchInput, fetcher: Fetch): Promise<LogEntry[]> {
+export async function getApiConnectEvents(config: Config, input: AnalyticsSearchInput, fetcher: Fetch, tokens: ApicTokenProvider): Promise<LogEntry[]> {
   const segments = [config.APIC_ANALYTICS_SERVICE, config.APIC_ORG, config.APIC_CATALOG].map(encodeURIComponent);
   const url = new URL(`/analytics/${segments[0]}/catalogs/${segments[1]}/${segments[2]}/events`, config.APIC_PLATFORM_URL);
   // "equals:" prevents IDs like "not:123" being interpreted as Analytics operators.
@@ -27,8 +28,8 @@ export async function getApiConnectEvents(config: Config, input: AnalyticsSearch
   const ids = new Set<string>();
   for (let page = 0; page < 20; page++) {
     url.searchParams.set('offset', String(entries.length));
-    const text = await requestText(fetcher, 'API Connect Analytics', url.href, {
-      headers: { authorization: `Bearer ${config.APIC_TOKEN}`, accept: 'application/json' },
+    const text = await requestApicText(tokens, fetcher, 'API Connect Analytics', url.href, {
+      headers: { accept: 'application/json' },
     }, config.UPSTREAM_TIMEOUT_MS);
     const parsed = pageSchema.safeParse(parseJson(text, 'API Connect Analytics'));
     if (!parsed.success) throw new ServiceError('UPSTREAM_INVALID_RESPONSE', 'API Connect Analytics must return {total, events: [...]}');

@@ -1,7 +1,7 @@
 import express, { type Request, type Response, type NextFunction } from 'express';
 import { timingSafeEqual, createHash } from 'node:crypto';
 import { ZodError } from 'zod';
-import type { Config } from './config.js';
+import { configuredSecrets, type Config } from './config.js';
 import { Analyzer } from './analyzer.js';
 import { transactionAnalysisInput, ServiceError } from './contracts.js';
 import { Lifecycle } from './lifecycle.js';
@@ -19,7 +19,7 @@ export function createApp(config: Config, analyzer: Pick<Analyzer, 'analyzeTrans
   lifecycle?: Lifecycle; logger?: Logger;
 } = {}) {
   const lifecycle = options.lifecycle ?? new Lifecycle();
-  const secrets = [config.SERVER_API_KEY, config.APIC_TOKEN, config.LLM_API_KEY];
+  const secrets = configuredSecrets(config);
   const logger = options.logger ?? createLogger({ config, knownSecrets: secrets });
   // Standalone embeddings retain their existing behavior after synchronous initialization.
   // The production entrypoint injects a state and marks it ready only after listening.

@@ -1,13 +1,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readConfig } from '../src/config.js';
-import { getApiConnectEvents } from '../src/apic-analytics.js';
+import { readConfig, type Config } from '../src/config.js';
+import { getApiConnectEvents as getEvents } from '../src/apic-analytics.js';
 import type { Fetch } from '../src/http.js';
+import type { AnalyticsSearchInput } from '../src/contracts.js';
+import { apicAuthConfig } from './apic-fixtures.js';
+
+// Pagination unit tests inject a token provider; auth lifecycle has its own suite.
+const getApiConnectEvents = (config: Config, input: AnalyticsSearchInput, fetcher: Fetch) =>
+  getEvents(config, input, fetcher, { async getAccessToken() { return 'apic-test-token'; }, invalidateToken() {} });
 
 const config = readConfig({
   SERVER_API_KEY: 'test-server-key-at-least-24-chars',
   APIC_PLATFORM_URL: 'https://platform.example', APIC_ANALYTICS_SERVICE: 'analytics-1',
-  APIC_ORG: 'provider-org', APIC_CATALOG: 'sandbox', APIC_TOKEN: 'apic-test-token',
+  APIC_ORG: 'provider-org', APIC_CATALOG: 'sandbox', ...apicAuthConfig,
   APIC_SPEC_URL_TEMPLATE: 'https://platform.example/api/catalogs/provider-org/sandbox/apis/{apiId}/document',
   LLM_URL: 'https://llm.example/chat', LLM_API_KEY: 'llm-test-token', LLM_MODEL: 'test',
 });

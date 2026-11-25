@@ -7,12 +7,13 @@ import { readConfig } from '../src/config.js';
 import { analysisInput } from '../src/contracts.js';
 import { requestText, type Fetch } from '../src/http.js';
 import { redact } from '../src/redact.js';
+import { apicAuthConfig, mockApicAuthentication } from './apic-fixtures.js';
 
 const config = readConfig({
   LOG_DESTINATION: 'stdout',
   SERVER_API_KEY: 'test-server-key-at-least-24-chars', APIC_PLATFORM_URL: 'https://analytics.example',
   APIC_ANALYTICS_SERVICE: 'analytics', APIC_ORG: 'provider-org', APIC_CATALOG: 'sandbox', APIC_SPEC_URL_TEMPLATE: 'https://apic.example/apis/{apiId}/document',
-  APIC_TOKEN: 'apic-credential-123', LLM_URL: 'https://llm.example/v1/chat/completions', LLM_API_KEY: 'llm-credential-123', LLM_MODEL: 'test-model',
+  ...apicAuthConfig, LLM_URL: 'https://llm.example/v1/chat/completions', LLM_API_KEY: 'llm-credential-123', LLM_MODEL: 'test-model',
 });
 const input = { transactionId: 'tx-42', apiId: 'payments:1.0', from: '2026-11-01T09:00:00Z', to: '2026-11-01T10:00:00Z' };
 const diagnosis = {
@@ -37,7 +38,8 @@ function fixture(options: FixtureOptions = {}) {
     if (host === 'llm.example') return new Response(JSON.stringify({ choices: [{ message: { content: options.invalidCompletion ? 'not JSON' : JSON.stringify(options.completion ?? diagnosis) } }] }));
     throw new Error('Unexpected URL');
   };
-  return { fetcher, calls, analyzer: new Analyzer(config, fetcher) };
+  const authenticated = mockApicAuthentication(fetcher, 'apic-credential-123');
+  return { fetcher: authenticated, calls, analyzer: new Analyzer(config, authenticated) };
 }
 
 test('pipeline fetches scoped sources, redacts context, and validates diagnosis', async () => {

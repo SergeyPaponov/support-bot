@@ -2,7 +2,7 @@
 // All credentials and upstream responses in this harness are synthetic.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -14,6 +14,17 @@ assert.ok(Number(uid) <= 4294967294, 'smoke UID must be a valid non-root UID');
 const temp = mkdtempSync(join(tmpdir(), 'support-bot-container-'));
 chmodSync(temp, 0o755);
 const containers = [];
+// Ephemeral TLS material for loopback mocks only, never copied into the image.
+const tlsDir = join(temp, 'mock-tls'); mkdirSync(tlsDir, { mode: 0o755 });
+chmodSync(tlsDir, 0o755); // A restrictive host umask must not hide the mock CA from the container UID.
+const certificate = join(tlsDir, 'cert.pem'), privateKey = join(tlsDir, 'key.pem');
+function createMockCertificate() {
+  const result = spawnSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+    '-keyout', privateKey, '-out', certificate, '-subj', '/CN=localhost',
+    '-addext', 'subjectAltName=IP:127.0.0.1,DNS:localhost'], { encoding: 'utf8', timeout: 15000 });
+  if (result.error || result.status !== 0) throw new Error('Could not create ephemeral mock TLS certificate');
+  chmodSync(certificate, 0o444); chmodSync(privateKey, 0o444);
+}
 function docker(args, input) {
   const result = spawnSync('docker', args, { input, encoding: 'utf8', timeout: 90000, maxBuffer: 4 * 1024 * 1024 });
   if (result.error || result.status !== 0) throw new Error(`docker ${args[0]} failed (${result.status}): ${result.error?.message ?? (result.stderr || result.stdout)}`);
@@ -22,7 +33,11 @@ function docker(args, input) {
 const env = {
   HOST: '0.0.0.0', PORT: '3000', SERVER_API_KEY: 'wp2-synthetic-server-key-at-least-24',
   APIC_PLATFORM_URL: 'http://127.0.0.1:3999', APIC_ANALYTICS_SERVICE: 'analytics', APIC_ORG: 'org', APIC_CATALOG: 'catalog',
-  APIC_SPEC_URL_TEMPLATE: 'http://127.0.0.1:3999/spec/{apiId}', APIC_TOKEN: 'wp2-synthetic-apic-token',
+  APIC_SPEC_URL_TEMPLATE: 'http://127.0.0.1:3999/spec/{apiId}',
+  APIC_TOKEN_URL: 'https://127.0.0.1:4000/api/token', APIC_TOKEN_USERNAME: 'wp-synthetic-user',
+  APIC_TOKEN_PASSWORD: 'wp-synthetic-password', APIC_TOKEN_REALM: 'provider/wp-synthetic-idp',
+  APIC_TOKEN_CLIENT_ID: 'wp-synthetic-client', APIC_TOKEN_CLIENT_SECRET: 'wp-synthetic-client-secret',
+  NODE_EXTRA_CA_CERTS: '/etc/support-bot/mock-auth/cert.pem',
   LLM_URL: 'http://127.0.0.1:3999/llm', LLM_API_KEY: 'wp2-synthetic-llm-token', LLM_MODEL: 'mock-model',
   NO_PROXY: '127.0.0.1,localhost,::1',
   LOG_DESTINATION: 'both', LOG_DIR: '/var/log/support-bot',
@@ -31,7 +46,8 @@ function run(mountedPolicy) {
   const name = 'support-bot-wp2-' + randomUUID().slice(0, 8);
   const args = ['run', '-d', '--name', name, '--user', uid + ':0', '--read-only', '--cap-drop', 'ALL',
     '--security-opt', 'no-new-privileges', '--memory', '1g', '--cpus', '1',
-    '--tmpfs', '/var/log/support-bot:rw,nosuid,noexec,size=33554432,mode=1777'];
+    '--tmpfs', '/var/log/support-bot:rw,nosuid,noexec,size=33554432,mode=1777',
+    '--mount', `type=bind,src=${tlsDir},dst=/etc/support-bot/mock-auth,readonly`];
   for (const [key, value] of Object.entries(env)) args.push('-e', `${key}=${value}`);
   if (mountedPolicy) args.push('--mount', `type=bind,src=${mountedPolicy},dst=/etc/support-bot/sanitization-policy.json,readonly`,
     '-e', 'DATA_POLICY_FILE=/etc/support-bot/sanitization-policy.json');
@@ -42,6 +58,7 @@ function run(mountedPolicy) {
 const fixture = String.raw`
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { createServer as createTlsServer } from 'node:https';
 import { once } from 'node:events';
 import { accessSync, constants, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { loadPolicy } from './dist/src/sanitization/policy.js';
@@ -61,19 +78,36 @@ assert.equal(policy.freeText, external ? 'exclude' : 'classify');
 const input = {transaction_id:'tx-wp2'};
 const raw = 'AB-12#C';
 const schema = {openapi:'3.0.3',info:{version:'1.0.0','x-ibm-name':'api-wp2'},paths:{'/payments':{post:{requestBody:{content:{'application/json':{schema:{type:'object',properties:{accountNumber:{type:'string',pattern:'^[A-Z]{2}-[0-9]{2}[A-Z]$'}}}}}}}}}};
-let completions = 0;
+let completions = 0, authCalls = 0;
+const dynamicToken = 'wp-synthetic-dynamic-access-token';
+const authentication = createTlsServer({ key: readFileSync('/etc/support-bot/mock-auth/key.pem'),
+  cert: readFileSync('/etc/support-bot/mock-auth/cert.pem') }, async (req,res) => {
+  try {
+    let text=''; for await(const chunk of req) text+=chunk;
+    assert.equal(req.method,'POST'); assert.equal(req.url,'/api/token');
+    assert.equal(req.headers['content-type'],'application/json'); assert.equal(req.headers['accept-encoding'],'*');
+    assert.deepEqual(JSON.parse(text),{username:process.env.APIC_TOKEN_USERNAME,password:process.env.APIC_TOKEN_PASSWORD,
+      realm:process.env.APIC_TOKEN_REALM,client_id:process.env.APIC_TOKEN_CLIENT_ID,
+      client_secret:process.env.APIC_TOKEN_CLIENT_SECRET,grant_type:'password'});
+    authCalls++;res.setHeader('Content-Type','application/json');
+    res.end(JSON.stringify({access_token:dynamicToken,token_type:'Bearer',expires_in:28800,
+      marker:'private-auth-body-must-not-be-logged',refresh_token:'private-refresh-never-used'}));
+  } catch {res.statusCode=500;res.end('{"error":"mock authentication assertion failed"}');}
+});
+authentication.listen(4000,'127.0.0.1'); await once(authentication,'listening');
 const upstream = createServer(async (req, res) => {
   try {
     let text = '';
     for await (const chunk of req) text += chunk;
     res.setHeader('Content-Type','application/json');
+    if(req.url.startsWith('/analytics/')||req.url.startsWith('/spec/')) assert.equal(req.headers.authorization,'Bearer '+dynamicToken);
     if (req.url.startsWith('/analytics/')) return res.end(JSON.stringify({total:1,events:[{id:'event-1',global_transaction_id:input.transaction_id,datetime:new URL(req.url,'http://localhost').searchParams.get('end'),api_ref:'api-wp2:1.0.0',org_name:'org',catalog_name:'catalog',status:400,method:'POST',operation_path:'/payments',request_content_type:'application/json',request_body:{accountNumber:raw},message:'pattern validation error'}]}));
     if (req.url.startsWith('/spec/')) return res.end(JSON.stringify(schema));
     assert.equal(req.url, '/llm');
     const body = JSON.parse(text);
     const context = JSON.parse(body.messages.find(m=>m.role==='user').content);
     assert.equal(text.includes(raw),false);
-    assert.equal(text.includes(process.env.APIC_TOKEN),false);
+    for(const secret of [dynamicToken,process.env.APIC_TOKEN_PASSWORD,process.env.APIC_TOKEN_CLIENT_SECRET]) assert.equal(text.includes(secret),false);
     const finding = context.validationFindings.find(f=>f.constraint==='pattern');
     assert.equal(finding.result,'fail');
     assert.equal(finding.logId,'apic:1');
@@ -96,11 +130,13 @@ try {
   }
   assert.equal(health?.status,200);
   assert.equal((await fetch('http://127.0.0.1:3000/readyz')).status,200);
+  assert.equal(authCalls,0,'startup/probes must not authenticate');
   const response=await fetch('http://127.0.0.1:3000/api/analyze',{method:'POST',headers,body:JSON.stringify(input)});
   assert.equal(response.status,200);
   const result=await response.json();
   assert.equal(result.transactionId,input.transaction_id);
   assert.equal(completions,1);
+  assert.equal(authCalls,1,'Analytics and Management must reuse one cached token');
   assert.equal(JSON.stringify(result).includes(raw),false);
   const removed=await fetch('http://127.0.0.1:3000/mcp',{method:'POST',headers,body:'{}'});
   assert.equal(removed.status,404);
@@ -114,13 +150,16 @@ try {
     const size = statSync(path).size; total += size; assert.ok(size <= 5242880);
     const text = readFileSync(path,'utf8');
     for (const line of text.trim().split('\n')) JSON.parse(line);
-    for (const secret of [raw, process.env.APIC_TOKEN, process.env.LLM_API_KEY, process.env.SERVER_API_KEY]) assert.equal(text.includes(secret),false);
+    for (const secret of [raw,dynamicToken,'private-auth-body-must-not-be-logged','private-refresh-never-used',
+      process.env.APIC_TOKEN_PASSWORD,process.env.APIC_TOKEN_CLIENT_SECRET,process.env.LLM_API_KEY,process.env.SERVER_API_KEY]) assert.equal(text.includes(secret),false);
   }
   assert.ok(total <= 26214400);
-  console.log((external?'Mounted':'Built-in')+' policy: loaded; REST + local validation + removed MCP endpoint + arbitrary UID/read-only filesystem + writable masked JSONL logs: PASS');
-} finally {upstream.closeAllConnections();await new Promise(r=>upstream.close(r));}
+  console.log((external?'Mounted':'Built-in')+' policy: loaded; REST + local validation + dynamic HTTPS authentication + shared token + arbitrary UID/read-only filesystem + masked logs: PASS');
+} finally {upstream.closeAllConnections();authentication.closeAllConnections();await Promise.all([
+  new Promise(r=>upstream.close(r)),new Promise(r=>authentication.close(r))]);}
 `;
 try {
+  createMockCertificate();
   const inspect = JSON.parse(docker(['image', 'inspect', image]))[0];
   assert.equal(inspect.Config.User, '1001:0');
   assert.deepEqual(inspect.Config.Cmd, ['node', '--use-env-proxy', '--env-file-if-exists=.env', 'dist/src/index.js']);

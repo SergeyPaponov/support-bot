@@ -2,7 +2,8 @@ import { parseDocument } from 'yaml';
 import { z } from 'zod';
 import type { Config } from './config.js';
 import { ServiceError, type AnalyticsSearchInput, type LogEntry } from './contracts.js';
-import { parseJson, requestText, type Fetch } from './http.js';
+import { parseJson, type Fetch } from './http.js';
+import { ApicTokenManager, requestApicText, type ApicTokenProvider } from './apic-auth.js';
 import { getApiConnectEvents } from './apic-analytics.js';
 import { transactionApiIdentity, type ApiIdentity } from './api-identity.js';
 import { traceFunction } from './observability/tracing.js';
@@ -16,16 +17,17 @@ const apiListSchema = z.object({
   results: z.array(z.object({ id: z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,199}$/), name: z.string().min(1), version: z.string().min(1) })).max(100),
 });
 export class Providers {
-  constructor(private config: Config, private fetcher: Fetch = fetch) {
+  constructor(private config: Config, private fetcher: Fetch = fetch,
+    private tokens: ApicTokenProvider = new ApicTokenManager(config, fetcher)) {
     this.apiConnectEvents = traceFunction('providers', 'apiConnectEvents', this.apiConnectEvents);
     this.resolveTransactionApi = traceFunction('providers', 'resolveTransactionApi', this.resolveTransactionApi);
     this.spec = traceFunction('providers', 'spec', this.spec);
   }
-  private get(name: string, url: string, token: string, accept = 'application/json, application/yaml, text/yaml') {
-    return requestText(this.fetcher, name, url, { headers: { authorization: `Bearer ${token}`, accept } }, this.config.UPSTREAM_TIMEOUT_MS);
+  private get(name: string, url: string, accept = 'application/json, application/yaml, text/yaml') {
+    return requestApicText(this.tokens, this.fetcher, name, url, { headers: { accept } }, this.config.UPSTREAM_TIMEOUT_MS);
   }
   async apiConnectEvents(input: AnalyticsSearchInput): Promise<LogEntry[]> {
-    return getApiConnectEvents(this.config, input, this.fetcher);
+    return getApiConnectEvents(this.config, input, this.fetcher, this.tokens);
   }
   private identityUrl(template: string, identity: ApiIdentity, key: 'apiId' | 'apiName', value: string) {
     const rendered = template.replaceAll('{org}', encodeURIComponent(identity.org))
@@ -54,7 +56,7 @@ export class Providers {
     let offset = 0, total: number | undefined;
     for (let page = 0; page < 20; page++) {
       const url = new URL(base); url.searchParams.set('offset', String(offset)); url.searchParams.set('limit', '100');
-      const raw = await this.get('API Connect', url.href, this.config.APIC_TOKEN, 'application/json');
+      const raw = await this.get('API Connect', url.href, 'application/json');
       const result = apiListSchema.safeParse(parseJson(raw, 'API Connect API list'));
       if (!result.success) throw new ServiceError('UPSTREAM_INVALID_RESPONSE', 'API Connect must return a complete API list', 502);
       const data = result.data;
@@ -82,7 +84,7 @@ export class Providers {
     const url = identity ? this.identityUrl(this.config.APIC_SPEC_URL_TEMPLATE, identity, 'apiId', apiId).href :
       this.config.APIC_SPEC_URL_TEMPLATE.replaceAll('{org}', encodeURIComponent(this.config.APIC_ORG))
         .replaceAll('{catalog}', encodeURIComponent(this.config.APIC_CATALOG)).replaceAll('{apiId}', encodeURIComponent(apiId));
-    const text = await this.get('API Connect', url, this.config.APIC_TOKEN);
+    const text = await this.get('API Connect', url);
     let value: unknown;
     try {
       const document = parseDocument(text, { uniqueKeys: true });

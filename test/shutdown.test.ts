@@ -124,6 +124,7 @@ test('production runtime: REST in-flight analysis completes after real SIGTERM w
     upstream.closeAllConnections(); await new Promise<void>(resolve => upstream.close(() => resolve()));
   });
   const [message] = await once(child, 'message');
+  assert.equal(message.authRequests, 0, 'authentication must remain lazy during production startup');
   const base = `http://127.0.0.1:${message.port}`;
   assert.equal((await fetch(base + '/readyz')).status, 200);
   const response = fetch(base + '/api/analyze', {

@@ -5,21 +5,29 @@ import { getLogger } from './observability/context.js';
 import { traceFunction } from './observability/tracing.js';
 
 export type Fetch = typeof fetch;
-type ResponseOptions = { maxResponseBytes?: number; oversizedCode?: string; validateBody?: (text: string) => void };
+export class UpstreamHttpError extends ServiceError {
+  constructor(name: string, readonly upstreamStatus: number) { super('UPSTREAM_HTTP_ERROR', `${name} returned HTTP ${upstreamStatus}`); }
+}
+type ResponseOptions = {
+  maxResponseBytes?: number; oversizedCode?: string; validateBody?: (text: string) => void;
+  logResponseBody?: boolean; onResponse?: (status: number) => void; retryAttempt?: number;
+};
 export const requestText = traceFunction('http', 'requestText', async function(fetcher: Fetch, name: string, url: string,
   init: RequestInit, timeout: number, options: ResponseOptions = {}): Promise<string> {
   const logger = getLogger(), started = performance.now();
-  const metadata = { method: init.method ?? 'GET', url, upstreamService: name };
+  const metadata = { method: init.method ?? 'GET', url, upstreamService: name,
+    ...(options.retryAttempt === undefined ? {} : { retryAttempt: options.retryAttempt }) };
   let status: number | null = null;
   logger?.emit('info', 'HTTP_REQUEST_OUT', metadata);
   try {
     const response = await fetcher(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(timeout) });
     status = response.status;
+    options.onResponse?.(status);
     logger?.emit('info', 'HTTP_RESPONSE_IN', { ...metadata, status, durationMs: performance.now() - started });
     if (!response.ok) {
       // Inspect only a complete bounded error body. Inspection failures never replace
       // the original HTTP-status error with a transport error or expose raw prefixes.
-      if (logger?.wantsBody(status)) {
+      if (options.logResponseBody !== false && logger?.wantsBody(status)) {
         try {
           const reader = response.body?.getReader();
           const chunks: Uint8Array[] = []; let size = 0, exceeded = false;
@@ -37,7 +45,7 @@ export const requestText = traceFunction('http', 'requestText', async function(f
           else logger.writeBody('HTTP_RESPONSE_BODY_IN', { ...metadata, status }, logger.prepareBody(Buffer.concat(chunks).toString('utf8'), true));
         } catch { logger.emit('warn', 'HTTP_BODY_OMITTED', { ...metadata, status, reason: 'unreadable-body' }); }
       } else await response.body?.cancel().catch(() => {});
-      throw new ServiceError('UPSTREAM_HTTP_ERROR', `${name} returned HTTP ${response.status}`);
+      throw new UpstreamHttpError(name, response.status);
     }
     const reader = response.body?.getReader();
     if (!reader) throw new ServiceError('UPSTREAM_EMPTY', `${name} returned an empty response`);
@@ -55,7 +63,7 @@ export const requestText = traceFunction('http', 'requestText', async function(f
     } finally { await reader.cancel().catch(() => {}); }
     const text = Buffer.concat(chunks).toString('utf8');
     options.validateBody?.(text);
-    if (logger?.wantsBody(status)) logger.writeBody('HTTP_RESPONSE_BODY_IN', { ...metadata, status }, logger.prepareBody(text, true));
+    if (options.logResponseBody !== false && logger?.wantsBody(status)) logger.writeBody('HTTP_RESPONSE_BODY_IN', { ...metadata, status }, logger.prepareBody(text, true));
     return text;
   } catch (error) {
     logger?.emit('error', 'HTTP_UPSTREAM_ERROR', { ...metadata, status, durationMs: performance.now() - started,

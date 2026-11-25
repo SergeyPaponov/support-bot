@@ -15,6 +15,7 @@ import { Lifecycle } from '../src/lifecycle.js';
 import { logHttpParserErrors } from '../src/observability/http.js';
 import { installShutdown } from '../src/shutdown.js';
 import { config, headers, httpInput, mockAnalyzer } from './operational-fixtures.js';
+import { mockApicAuthentication } from './apic-fixtures.js';
 
 function capture(options: Parameters<typeof createLogger>[0] = {}) {
   const lines: string[] = [], errors: string[] = [];
@@ -176,7 +177,7 @@ test('parallel HTTP analyses have isolated generated IDs, shared per-request tra
     assert.equal(u.pathname, '/llm'); arrivals++; if (arrivals === 2) bothLlm.resolve(); await release.promise;
     return Response.json({ choices: [{ message: { content: JSON.stringify({ summary: 'No evidence', probableCause: 'Insufficient information', confidence: 'low', evidence: [], nextSteps: [], missingInformation: [] }) } }] });
   };
-  const app = await serve(f.logger, new Analyzer(config, fetcher));
+  const app = await serve(f.logger, new Analyzer(config, mockApicAuthentication(fetcher)));
   try {
     const requests = ['private-txn-one', 'private-txn-two'].map(transaction_id => fetch(app.base + '/api/analyze', { method: 'POST', headers,
       body: JSON.stringify({ transaction_id }) }));
@@ -188,7 +189,7 @@ test('parallel HTTP analyses have isolated generated IDs, shared per-request tra
     await f.logger.flush();
     for (const id of ids) {
       const records = f.records().filter(r => r.requestId === id);
-      assert.equal(records.filter(r => r.event === 'HTTP_REQUEST_OUT').length, 3);
+      assert.equal(records.filter(r => r.event === 'HTTP_REQUEST_OUT' && r.upstreamService !== 'API Connect authentication').length, 3);
       const refs = new Set(records.map(r => r.transactionRef).filter(Boolean)); assert.equal(refs.size, 1);
       const spans = new Set(records.map(r => r.spanId).filter(Boolean));
       assert.ok(records.filter(r => r.parentSpanId).every(r => spans.has(r.parentSpanId)));

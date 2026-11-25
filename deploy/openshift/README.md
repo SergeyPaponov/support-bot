@@ -53,7 +53,17 @@ BUILDX_CONFIG=/tmp/support-bot-buildx docker build -f Containerfile \
 npm ci --cache /tmp/support-bot-wp2-npm --no-audit --no-fund
 ```
 
-В этой ветке логи извлекаются только через API Connect Analytics. `SPLUNK_*` не нужны; удалите устаревшие поля из локальных overlays/Secrets при следующем согласованном обновлении. Обязательные credentials: `SERVER_API_KEY`, `APIC_TOKEN`, `LLM_API_KEY`. Поле ответа `sources.splunk` сохраняется со значением `0`.
+В этой ветке логи извлекаются только через API Connect Analytics. `SPLUNK_*` не нужны; удалите устаревшие поля из локальных overlays/Secrets при следующем согласованном обновлении. Обязательные credentials: `SERVER_API_KEY`, `LLM_API_KEY` и пять APIC auth fields из `secret.example.yaml`. Статический `APIC_TOKEN` удалён, fallback отсутствует. Поле ответа `sources.splunk` сохраняется со значением `0`.
+
+## Dynamic APIC authentication и migration
+
+В ConfigMap задайте реальный `APIC_TOKEN_URL=https://<apic-host>/api/token`, `APIC_TOKEN_TTL_SECONDS=28800`, `APIC_TOKEN_EXPIRY_BUFFER_SECONDS=300`. В Secret добавьте `APIC_TOKEN_USERNAME`, `APIC_TOKEN_PASSWORD`, `APIC_TOKEN_REALM`, `APIC_TOKEN_CLIENT_ID`, `APIC_TOKEN_CLIENT_SECRET`; старый `APIC_TOKEN` удалите при согласованном обновлении Secret. Неполная новая конфигурация отклоняется при startup, даже если старый token ещё присутствует. Deployment уже использует `envFrom.secretRef`, дополнительные credentials mounts не нужны. Обновите локальные/GitOps overlays и выполните контролируемый rollout после обновления Secret/ConfigMap; автоматический deploy не выполняется.
+
+Runtime получает первый token лениво по HTTPS, делит один manager между Analytics и Management, хранит cache только в памяти и дедуплицирует параллельные auth requests. TTL берётся из `expires_in` (fallback только при отсутствии поля), отсчитывается от начала запроса по monotonic clock. Буфер для коротких TTL ограничен половиной срока. Нет refresh timers или `refresh_token` grant. Каждая replica имеет свой cache/single-flight: rollout может создать по одному auth request на pod при первой нагрузке. После restart cached token исчезает; `emptyDir` и stdout не используются для хранения tokens.
+
+Разрешите egress/DNS/TLS к token endpoint дополнительно к Analytics, Management и LLM; предоставьте доверенный CA через существующий `corporate-ca.patch.yaml` при необходимости. TLS verification и proxy configuration сохраняются; HTTP token endpoints, URL credentials/query и redirects запрещены. APIC user/client должны поддерживать password grant и иметь требуемые `api-analytics:view` / `product:view` в настроенном scope. Readiness проверяет локальную конфигурацию, не действительность APIC credentials: неправильный пароль обнаружится на первом анализе как HTTP 502 `APIC_AUTHENTICATION_FAILED`.
+
+Resource HTTP 401 допускает один условный refresh/retry; 403/404/5xx не запускают обновление. Auth bodies никогда не логируются, даже при TRACE. Все исходящие попытки сохраняют `UPSTREAM_TIMEOUT_MS`; дополнительные auth/retry requests увеличивают суммарный latency и могут превысить существующий best-effort shutdown budget. Подробности, результаты и ограничения: [APIC authentication report](../../docs/APIC-dynamic-authentication.md).
 
 ## Transaction-ID-only HTTP workflow
 
@@ -98,7 +108,7 @@ docker push "$SUPPORT_BOT_IMAGE"
 oc project "$SUPPORT_BOT_NAMESPACE"
 ```
 
-Замените placeholders в `configmap.yaml` реальными **несекретными** настройками до применения. Не добавляйте credentials в ConfigMap. Создайте Secret через принятый в организации secure workflow; пример для защищённого файла вне checkout (`chmod 600`, три ключа из `secret.example.yaml`):
+Замените placeholders в `configmap.yaml` реальными **несекретными** настройками до применения. Не добавляйте credentials в ConfigMap. Создайте Secret через принятый в организации secure workflow; пример для защищённого файла вне checkout (`chmod 600`, семь ключей из `secret.example.yaml`):
 
 ```sh
 oc create secret generic support-bot-secrets \

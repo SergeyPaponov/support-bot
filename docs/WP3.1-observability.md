@@ -1,5 +1,10 @@
 # WP3.1 — Structured logging and application observability
 
+This report records WP3.1 at commit `537b2ae`. Subsequent
+[APIC dynamic authentication](APIC-dynamic-authentication.md) adds token lifecycle
+events and one resource-401 recovery retry. Authentication request/response bodies
+are always excluded, independently of the general DEBUG body logging settings.
+
 Implemented on `feature/transaction-only-fixed-window`, based on `504aa53`.
 The HTTP contract remains `POST /api/analyze` with only `transaction_id`.
 The exact 14 × 24 hour UTC Analytics window, configured `APIC_TRANSACTION_FIELD`,

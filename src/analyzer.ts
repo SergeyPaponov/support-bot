@@ -1,4 +1,5 @@
-import type { Config } from './config.js';
+import { configuredSecrets, type Config } from './config.js';
+import { currentApicTokens, withApicCredentials } from './apic-auth.js';
 import { analysisInput, diagnosisSchema, ServiceError, transactionAnalysisInput, transactionSearchWindow,
   type AnalysisInput, type LogEntry, type TransactionAnalysisInput } from './contracts.js';
 import { Providers } from './providers.js';
@@ -42,10 +43,10 @@ export class Analyzer {
   private policy: Policy;
   constructor(private config: Config, private fetcher: Fetch = fetch, private now: () => Date = () => new Date()) {
     this.providers = new Providers(config, fetcher);
-    this.secrets = [config.SERVER_API_KEY, config.APIC_TOKEN, config.LLM_API_KEY];
+    this.secrets = configuredSecrets(config);
     this.policy = readPolicy(config.DATA_POLICY_FILE);
-    this.analyze = traceFunction('analyzer', 'analyze', this.analyze);
-    this.analyzeTransaction = traceFunction('analyzer', 'analyzeTransaction', this.analyzeTransaction);
+    this.analyze = traceFunction('analyzer', 'analyze', withApicCredentials(this.analyze));
+    this.analyzeTransaction = traceFunction('analyzer', 'analyzeTransaction', withApicCredentials(this.analyzeTransaction));
     this.run = traceFunction('analyzer', 'run', this.run);
     this.analyzeSources = traceFunction('analyzer', 'analyzeSources', this.analyzeSources);
   }
@@ -79,7 +80,7 @@ export class Analyzer {
     return this.analyzeSources(input, logs, spec);
   }
   private async analyzeSources(input: AnalysisInput, logs: LogEntry[], spec: Record<string, unknown>) {
-    const built = await buildContext(input, logs, spec, this.policy, this.secrets);
+    const built = await buildContext(input, logs, spec, this.policy, [...this.secrets, ...currentApicTokens()]);
     try {
       const context = JSON.stringify(built.context);
       if (Buffer.byteLength(context) > 160000) throw new ServiceError('CONTEXT_TOO_LARGE', 'Logs and specification exceed analysis budget; narrow the time range or API scope', 422);

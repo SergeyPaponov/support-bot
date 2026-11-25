@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { writeSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { createApp } from './app.js';
-import { readConfig } from './config.js';
+import { configuredSecrets, readConfig } from './config.js';
 import { Lifecycle } from './lifecycle.js';
 import { createLogger, type Logger } from './logger.js';
 import { installShutdown } from './shutdown.js';
@@ -15,8 +15,7 @@ import { logHttpParserErrors } from './observability/http.js';
 export function startRuntime() {
   let logger: Logger;
   try {
-    logger = createLogger({ config: readLoggingConfig(process.env), knownSecrets:
-      [process.env.SERVER_API_KEY, process.env.APIC_TOKEN, process.env.LLM_API_KEY].filter((s): s is string => !!s) });
+    logger = createLogger({ config: readLoggingConfig(process.env), knownSecrets: configuredSecrets(process.env) });
   } catch {
     try { writeSync(2, JSON.stringify({ timestamp: new Date().toISOString(), level: 'fatal', event: 'startup_failed',
       requestId: randomUUID(), errorCode: 'LOGGER_INITIALIZATION_FAILED' }) + '\n'); } catch {}

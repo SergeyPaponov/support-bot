@@ -8,6 +8,7 @@ import { createApp } from '../src/app.js';
 import { Analyzer } from '../src/analyzer.js';
 import type { Fetch } from '../src/http.js';
 import { config, headers, httpInput } from './operational-fixtures.js';
+import { mockApicAuthentication } from './apic-fixtures.js';
 
 const completion = (content: string): Fetch => async () => Response.json({ choices: [{ message: { content } }] });
 for (const [label, text, limit, exceeds] of [
@@ -74,7 +75,7 @@ test('LLM generated-size violations preserve the HTTP error envelope and do not 
     if (u.pathname.startsWith('/spec/')) return Response.json({ openapi: '3.0.3', info: { version: '1.0' }, paths: {} });
     return Response.json({ choices: [{ message: { content: 'private-large-payload'.repeat(100) } }] });
   };
-  const server = createApp(cfg, new Analyzer(cfg, fetcher), { logger }).listen(0, '127.0.0.1'); await once(server, 'listening');
+  const server = createApp(cfg, new Analyzer(cfg, mockApicAuthentication(fetcher)), { logger }).listen(0, '127.0.0.1'); await once(server, 'listening');
   const addr = server.address(); assert.ok(addr && typeof addr !== 'string');
   try {
     const response = await fetch(`http://127.0.0.1:${addr.port}/api/analyze`, { method: 'POST', headers, body: JSON.stringify(httpInput) });

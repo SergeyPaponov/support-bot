@@ -6,6 +6,7 @@ import { createApp } from '../src/app.js';
 import { readConfig } from '../src/config.js';
 import type { Fetch } from '../src/http.js';
 import { captureLogs } from './operational-fixtures.js';
+import { apicAuthConfig, mockApicAuthentication } from './apic-fixtures.js';
 
 const transactionId = 'abc-123-xyz';
 const now = new Date('2026-11-19T12:34:56.789Z');
@@ -25,7 +26,7 @@ function fixture(options: Options = {}) {
   const config = readConfig({
     LOG_DESTINATION: 'stdout',
     SERVER_API_KEY: 'synthetic-transaction-only-server-key', APIC_PLATFORM_URL: 'https://analytics.example',
-    APIC_ANALYTICS_SERVICE: 'analytics', APIC_ORG: 'dev', APIC_CATALOG: 'internal', APIC_TOKEN: 'synthetic-apic-secret',
+    APIC_ANALYTICS_SERVICE: 'analytics', APIC_ORG: 'dev', APIC_CATALOG: 'internal', ...apicAuthConfig,
     APIC_SPEC_URL_TEMPLATE: 'https://management.example/api/catalogs/{org}/{catalog}/apis/{apiId}/document',
     LLM_URL: 'https://llm.example/completions', LLM_API_KEY: 'synthetic-llm-secret', LLM_MODEL: 'mock', ...options.config,
   });
@@ -52,7 +53,7 @@ function fixture(options: Options = {}) {
     return Response.json({ choices: [{ message: { content: JSON.stringify(diagnosis) } }] });
   };
   const logs = captureLogs();
-  const analyzer = new Analyzer(config, fetcher, () => { clockCalls++; return options.clock ?? now; });
+  const analyzer = new Analyzer(config, mockApicAuthentication(fetcher, 'synthetic-apic-secret'), () => { clockCalls++; return options.clock ?? now; });
   return { config, calls, logs, analyzer, clockCalls: () => clockCalls };
 }
 async function withHttp(f: ReturnType<typeof fixture>, run: (post: (body: unknown) => Promise<Response>) => Promise<void>) {
@@ -79,7 +80,7 @@ test('HTTP accepts only transaction_id; exact api_ref preserves org/catalog/vers
   assert.equal((f.calls[1]?.init?.headers as Record<string, string>).authorization, 'Bearer synthetic-apic-secret');
   assert.ok(!f.logs.text().includes(transactionId) && !f.logs.text().includes(event.api_ref));
   const context = String(f.calls[2]?.init?.body);
-  for (const secret of [transactionId, event.api_ref, event.org_id, event.catalog_id, f.config.APIC_TOKEN, f.config.LLM_API_KEY]) assert.ok(!context.includes(secret));
+  for (const secret of [transactionId, event.api_ref, event.org_id, event.catalog_id, 'synthetic-apic-secret', f.config.LLM_API_KEY]) assert.ok(!context.includes(secret));
 });
 
 test('missing, empty, invalid IDs and client API/time fields are HTTP 400 without upstream work', async () => {
@@ -139,7 +140,7 @@ for (const options of [{ timeout: true }, { analyticsStatus: 401 }, { analyticsS
     const response = await post({ transaction_id: transactionId }); assert.equal(response.status, 502);
     assert.notEqual((await response.json()).error.code, 'TRANSACTION_NOT_FOUND');
   });
-  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls.length, options.analyticsStatus === 401 ? 2 : 1);
 });
 
 test('valid api_ref takes priority over api_name and never performs a name lookup', async () => {
@@ -153,9 +154,9 @@ for (const status of [401, 403, 404, 503]) test(`valid api_ref Management HTTP $
   const f = fixture({ documentStatus: status });
   await withHttp(f, async post => {
     const response = await post({ transaction_id: transactionId }); assert.equal(response.status, 502);
-    assert.equal((await response.json()).error.code, 'UPSTREAM_HTTP_ERROR');
+    assert.equal((await response.json()).error.code, status === 401 ? 'APIC_AUTHENTICATION_FAILED' : 'UPSTREAM_HTTP_ERROR');
   });
-  assert.equal(f.calls.length, 2); assert.ok(f.calls[1]?.url.pathname.endsWith('/document'));
+  assert.equal(f.calls.length, status === 401 ? 3 : 2); assert.ok(f.calls[1]?.url.pathname.endsWith('/document'));
 });
 
 test('Management timeout for a valid api_ref never starts a name lookup', async () => {

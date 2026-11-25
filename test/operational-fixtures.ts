@@ -2,6 +2,7 @@ import { readConfig } from '../src/config.js';
 import { createLogger } from '../src/logger.js';
 import { Analyzer } from '../src/analyzer.js';
 import type { Fetch } from '../src/http.js';
+import { apicAuthConfig, mockApicAuthentication } from './apic-fixtures.js';
 
 export const sensitive = ['synthetic-server-credential-123456', 'synthetic-splunk-credential', 'synthetic-apic-credential',
   'synthetic-llm-credential', 'private-transaction-42', 'private-api-42', 'customer-private-42',
@@ -9,7 +10,7 @@ export const sensitive = ['synthetic-server-credential-123456', 'synthetic-splun
   'https://upstream.example/path?token=private-query', 'untrusted-error-message'];
 export const config = readConfig({
   LOG_DESTINATION: 'stdout',
-  SERVER_API_KEY: sensitive[0], APIC_TOKEN: sensitive[2], LLM_API_KEY: sensitive[3],
+  SERVER_API_KEY: sensitive[0], ...apicAuthConfig, LLM_API_KEY: sensitive[3],
   APIC_PLATFORM_URL: 'http://127.0.0.1:3999', APIC_ANALYTICS_SERVICE: 'analytics', APIC_ORG: 'org', APIC_CATALOG: 'catalog',
   APIC_SPEC_URL_TEMPLATE: 'http://127.0.0.1:3999/spec/{apiId}', LLM_URL: 'http://127.0.0.1:3999/llm', LLM_MODEL: 'mock',
 });
@@ -41,5 +42,5 @@ export function mockAnalyzer(options: { fail?: boolean } = {}) {
     if (path === '/llm') return Response.json({ choices: [{ message: { content: JSON.stringify(diagnosis) } }] });
     throw new Error('Unexpected mock route');
   };
-  return { analyzer: new Analyzer(config, fetcher), calls: () => calls };
+  return { analyzer: new Analyzer(config, mockApicAuthentication(fetcher, sensitive[2])), calls: () => calls };
 }
