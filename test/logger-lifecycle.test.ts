@@ -17,7 +17,7 @@ for (const mode of ['exception', 'rejection']) test(`fatal ${mode} exits 1 after
   assert.deepEqual(await once(child, 'close'), [1, null]);
   const records = stdout.trim().split('\n').map(line => JSON.parse(line));
   assert.ok(records.some(r => r.event === 'APPLICATION_FATAL' && r.level === 'fatal'));
-  assert.ok(!(stdout + stderr).includes('synthetic-private-fatal-value')); assert.equal(stderr, '');
+  assert.ok((stdout + stderr).includes('synthetic-private-fatal-value')); assert.equal(stderr, '');
 });
 
 test('close is idempotent and flushes all accepted records to a file before resolving', async () => {

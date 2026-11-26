@@ -80,14 +80,18 @@ test('URL credentials, sensitive query values and embedded JSON queries are mask
   assert.equal(json.password, MASKED); assert.equal(json.count, 2);
 });
 
-test('unsafe payloads omit content without invoking getters/toJSON or leaking raw fallbacks', async () => {
+test('unsafe payload parts are omitted locally without invoking getters/toJSON or losing safe siblings', async () => {
   let invoked = false;
   const getter = Object.defineProperty({}, 'value', { enumerable: true, get() { invoked = true; return 'private'; } });
   const cycle: any = {}; cycle.self = cycle;
   const toJson = { toJSON() { invoked = true; return 'private'; } };
-  for (const value of [getter, cycle, toJson, Buffer.from('private'), new Date(), { bad: 1n }]) {
-    assert.equal((maskValue(value) as any).omittedReason, 'unsafe-or-uninspectable-payload');
-  }
+  assert.equal((maskValue(getter) as any).value.omittedReason, 'unsafe-accessor');
+  assert.equal((maskValue(cycle) as any).self.omittedReason, 'circular-reference');
+  assert.equal((maskValue(toJson) as any).toJSON.omittedReason, 'unsupported-value');
+  assert.equal((maskValue(Buffer.from('private')) as any).omittedReason, 'binary-content');
+  assert.equal((maskValue({ ok: 42, bad: 1n }) as any).bad.omittedReason, 'unsupported-value');
+  assert.equal((maskValue({ ok: 42, bad: 1n }) as any).ok, 42);
+  const date = new Date('2026-11-26T00:00:00Z'); assert.equal(maskValue(date), date.toISOString());
   assert.equal(invoked, false);
   const f = memory();
   try {
@@ -95,8 +99,10 @@ test('unsafe payloads omit content without invoking getters/toJSON or leaking ra
     f.logger.emit('error', 'DIAGNOSTIC', { errorMessage: 'private-untrusted-message', stack: 'private-untrusted-stack', errorCode: 'INTERNAL_ERROR' });
     await f.logger.flush();
     assert.equal(invoked, false);
-    assert.ok(f.err.some(line => JSON.parse(line).errorCode === 'LOG_SERIALIZATION_FAILED'));
-    assert.ok(!f.out.join('').includes('private-'));
+    assert.equal(f.err.length, 0);
+    assert.equal(f.records()[0].value.omittedReason, 'unsafe-accessor');
+    assert.equal(f.records()[1].errorMessage, 'private-untrusted-message');
+    assert.equal(f.records()[1].stack, 'private-untrusted-stack');
   } finally { await f.logger.close(); }
 });
 
@@ -227,7 +233,7 @@ test('tracing preserves synchronous return values/this and nested spans; async c
   } finally { await f.logger.close(); }
 });
 
-test('tracing propagates the identical exception; stack/message are serialized only once and never raw', async () => {
+test('tracing propagates the identical exception and preserves original stack/message once per error', async () => {
   const f = memory(); const error = new Error('private-untrusted-error');
   error.stack = 'Error: private-untrusted-error\n at fn (/workspace/support-bot/src/http.ts:1:2)';
   const child = traceFunction('test', 'childFailure', () => { throw error; });
@@ -237,7 +243,8 @@ test('tracing propagates the identical exception; stack/message are serialized o
     await f.logger.flush();
     const failures = f.records().filter(r => r.event === 'FUNCTION_ERROR'); assert.equal(failures.length, 2);
     assert.equal(failures.filter(r => r.stack).length, 1); assert.equal(failures.filter(r => r.errorMessage).length, 1);
-    assert.ok(!f.out.join('').includes('private-untrusted-error'));
+    assert.equal(failures.find(r => r.stack).stack, error.stack);
+    assert.equal(failures.find(r => r.errorMessage).errorMessage, error.message);
   } finally { await f.logger.close(); }
 });
 
@@ -260,7 +267,9 @@ test('async tracing preserves rejected error identity and error serialization ne
     await f.logger.flush();
     assert.equal(invoked, false);
     assert.equal(f.records().filter(r => r.event === 'FUNCTION_ERROR').length, 1);
-    assert.ok(!f.out.join('').includes('private-async-error') && !f.out.join('').includes('private-stack'));
+    assert.ok(f.out.join('').includes('private-async-error'));
+    assert.ok(!f.out.join('').includes('private-stack'));
+    assert.equal(f.records().find(r => r.event === 'FUNCTION_ERROR').stack.omittedReason, 'unsafe-accessor');
   } finally { await f.logger.close(); }
 });
 

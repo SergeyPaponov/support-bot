@@ -4,6 +4,9 @@ This report records WP3.1 at commit `537b2ae`. Subsequent
 [APIC dynamic authentication](APIC-dynamic-authentication.md) adds token lifecycle
 events and one resource-401 recovery retry. Authentication request/response bodies
 are always excluded, independently of the general DEBUG body logging settings.
+The current [targeted masking revision](targeted-logging-masking.md) supersedes the
+original aggressive masking/error-substitution policy; the sections below describe
+its current diagnostic behavior. The validation table records the WP3.1 baseline.
 
 Implemented on `feature/transaction-only-fixed-window`, based on `504aa53`.
 The HTTP contract remains `POST /api/analyze` with only `transaction_id`.
@@ -59,7 +62,7 @@ The requested verbose defaults are kept in `.env.example` and the OpenShift Conf
 | `LOG_FUNCTION_TRACE` | `true` | Boolean |
 | `LOG_HTTP_BODY` | `all` | `all`, `errors` (HTTP status ≥400), `none` |
 | `LOG_HTTP_BODY_MAX_BYTES` | `65536` | Integer 0–1048576, masked serialized body UTF-8 bytes |
-| `LOG_INCLUDE_STACK` | `true` | Boolean; source locations only |
+| `LOG_INCLUDE_STACK` | `true` | Boolean; full original exception stack, with targeted credential masking |
 | `LOG_ADDITIONAL_SENSITIVE_FIELDS` | Empty | Comma-separated extra field names, up to 4096 characters |
 | `LLM_MAX_RESPONSE_BYTES` | `2097152` | Integer 1–2097152 generated UTF-8 bytes |
 
@@ -78,15 +81,15 @@ This replaces WP2.2's synchronous normal/error stdout/stderr split.
 Every application record includes UTC `timestamp`, string `level`, `event` and
 server-generated UUID `requestId`. Request operations also have `spanId` and
 `parentSpanId` (null at the root). Function events add `module`, `functionName`,
-and exit/error `durationMs`. Error codes come from a fixed safe allowlist; unknown
-errors become `INTERNAL_ERROR`. Original exception messages are not serialized.
-Pass exceptions through the logger's `error` field; direct top-level `errorMessage`
-and `stack` metadata is ignored in favor of the controlled serializer. Accessor-
-bearing metadata fails closed without invoking its getters.
-Optional stacks contain up to 12 local `src/*.ts`/`dist/src/*.js` frame locations,
-without exception text, arbitrary getters, eval content, remote URLs or query strings.
-Repeated propagation of the same error object emits its message/stack only once
-per request; outer boundaries keep the safe code.
+and exit/error `durationMs`. Operational lifecycle markers retain their controlled
+codes. Exception diagnostics preserve original `errorCode`, `errorMessage`,
+`errorName`, full `stack` (when enabled), structured `cause`/aggregate `errors` and
+other native properties under `errorDetails`. If the root has no code, the first
+available cause code is exposed without replacing it by an allowlist placeholder.
+`operationErrorCode` retains a differing logical operation marker. Direct diagnostic
+fields are accepted and masked by the same rules. Unsafe accessors are omitted
+locally without invoking them. Repeated propagation of the same root error emits
+its details once per request; a wrapper still retains its meaningful cause chain.
 
 Event families:
 
@@ -107,8 +110,9 @@ applicable, response status and duration. `HTTP_RESPONSE_IN.durationMs` measures
 time to response headers; later function/error durations include body processing.
 A transport failure before headers uses `status: null`. HTTP 4xx/5xx retain their
 actual status, even if inspecting their error body fails. TLS, timeout, DNS,
-connection reset/refusal and cancellation receive safe codes. There is no retry
-mechanism added; existing client pagination/timeout/redirect/TLS behavior is retained.
+connection reset/refusal and cancellation retain their original codes/messages and
+causes. WP3.1.1 adds only the documented APIC resource-401 retry; pagination,
+per-attempt timeout, redirect prohibition and TLS validation are retained.
 
 Each HTTP request gets a fresh internal UUID and `X-Request-Id` response header.
 External `X-Request-Id` is ignored. Probes are correlated but do not produce analysis
@@ -134,7 +138,7 @@ Synthetic examples below show selected records from a successful transaction:
 Synthetic upstream failure before any HTTP response:
 
 ```jsonl
-{"level":"error","timestamp":"2026-11-24T10:00:00.100Z","event":"HTTP_UPSTREAM_ERROR","requestId":"00000000-0000-4000-8000-000000000001","method":"GET","url":"https://analytics.example/api/events?access_token=***MASKED***","upstreamService":"API Connect Analytics","status":null,"durationMs":100,"errorCode":"ETIMEDOUT","errorMessage":"Upstream operation timed out"}
+{"level":"error","timestamp":"2026-11-24T10:00:00.100Z","event":"HTTP_UPSTREAM_ERROR","requestId":"00000000-0000-4000-8000-000000000001","method":"GET","url":"https://analytics.example/api/events?access_token=***MASKED***","upstreamService":"API Connect Analytics","status":null,"durationMs":100,"errorCode":"ETIMEDOUT","errorMessage":"connect ETIMEDOUT analytics.example:443"}
 ```
 
 Encoded mask markers in actual URL query serialization are also expected. An
@@ -143,38 +147,30 @@ with `status: 503`, plus a masked DEBUG body if enabled and safely inspectable.
 
 ## Masking and body limits
 
-The separate two-pass, descriptor-based masker inspects plain objects and arrays
-without invoking getters or `toJSON`, and never mutates application data. Key
-matching is case-insensitive after removing separators, supporting camel/snake/kebab
-forms. Mandatory families include authorization/proxy authorization, cookies,
-tokens (access/refresh/ID), passwords, client secrets, API/private keys, sessions,
-credentials, customer/personal identifiers, names, email/phone/address, account/IBAN,
-card/PAN/CVV/CVC/PIN, routing/sort/SWIFT/BIC and transaction/API identifiers.
-Additional configured names use the same normalization.
+The separate descriptor-based clone uses exact normalized sensitive field names,
+not substring tests. It masks credentials and explicit personal/banking fields;
+technical fields such as `token_type`, `token_count`, `max_tokens`, `expires_in`,
+`authorization_status`, `errorCode` and `errorMessage` remain visible. Additional
+configured names use the same case/separator normalization.
 
-It also handles embedded JSON strings, known configured secrets, previously
-discovered sensitive values within a request, common Bearer/Basic/JWT/PEM formats,
-email/IBAN/card patterns and sensitive key=value text. URLs lose userinfo/fragments;
-known native Management identity path segments and unknown incoming paths are
-masked, along with sensitive query values (including JSON-valued queries).
-API IDs resolved by the provider are remembered even with body logging disabled.
-Header dumps are not collected; if supplied as structured fields to the logger,
-they still pass through mandatory masking.
+URL protocol, hostname, explicit port, full path and nonsensitive query spelling
+are preserved. Only userinfo and sensitive query/fragment values change; URL parsing
+failure does not become a whole-URL placeholder. API/org/catalog path segments are
+not guessed to be credentials. Known credentials/transaction IDs and recognizable
+credential assignments/schemes can be masked inside messages without discarding
+the surrounding diagnostic text. This does not guess that arbitrary JWT-looking
+strings, numeric identifiers or field-name substrings are credentials.
 
-Very short known values (under four characters) are matched as whole tokens in
-text to avoid corrupting function names and other unrelated words; recognized
-sensitive fields are always masked in full. Controlled error codes remain fixed
-allowlisted tokens even if an identifier coincides with part of their spelling.
-Text matchers use bounded credential/name lengths to avoid quadratic scans.
-
-Unsafe/cyclic/accessor-bearing/nonplain payloads, binary data and excessive
-depth/node/string inspection budgets are omitted with a safe reason. There is
-no raw fallback. Request secret tracking is capped; exceeding it suppresses body
-logging. Entire incoming request bodies and upstream request bodies (including
-LLM prompts) are never logged. Successful and unsuccessful response bodies are
-DEBUG only, gated by mode **and** log level. Only complete, safely inspectable
-JSON is logged; YAML/HTML/NDJSON/SSE or raw binary is omitted with metadata.
-Raw body inspection is capped at 1 MiB independently of the output limit.
+Objects/arrays preserve safe siblings around unsupported/accessor/cyclic values;
+only the unsafe part gets an `omittedReason`. Original Error/DOMException data and
+safe native accessors are read without invoking arbitrary getters or `toJSON`.
+HTTP response logging retains JSON structure and readable UTF-8 text/HTML/YAML/form
+bodies, applying targeted masking before the existing byte cap. Binary, invalid
+UTF-8 and unsupported streaming bodies remain metadata-only. Raw body inspection
+is capped at 1 MiB independently of the output limit. Incoming/outgoing request
+bodies, LLM prompts and APIC authentication bodies remain excluded, including
+recognized body copies inside exceptions. See the current targeted-policy guide
+for examples and regression coverage.
 
 Masking precedes serialization and truncation. The limit counts the masked body's
 serialized UTF-8 bytes, not character count or raw body size. Larger bodies get

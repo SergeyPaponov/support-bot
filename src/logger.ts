@@ -5,8 +5,9 @@ import { performance } from 'node:perf_hooks';
 import { ZodError } from 'zod';
 import { ServiceError } from './contracts.js';
 import { readLoggingConfig, type LoggingConfig } from './observability/config.js';
-import { getLogContext, rememberSensitive } from './observability/context.js';
-import { boundedBody, isSensitiveField, maskValue, safeUrl } from './observability/masking.js';
+import { getLogContext } from './observability/context.js';
+import { boundedBody, maskValue, safeUrl } from './observability/masking.js';
+import { diagnosticErrorCode, ERROR_DIAGNOSTICS, errorProperties, hasPrivateHttpBody, omission, PRIVATE_HTTP_BODY } from './observability/errors.js';
 import { BoundedLogTransport, type RotatingFileWriter } from './observability/transport.js';
 
 const lifecycleEvents = ['startup', 'ready', 'startup_failed', 'shutdown_started', 'shutdown_completed', 'shutdown_timeout', 'analysis_completed', 'analysis_failed'];
@@ -28,7 +29,6 @@ const codes = new Set(['STARTUP_FAILED', 'SHUTDOWN_TIMEOUT', 'INTERNAL_ERROR', '
 export type LogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal';
 type Outcome = 'started' | 'success' | 'failure' | 'timeout';
 const allowedCode = (code: unknown) => typeof code === 'string' && codes.has(code) ? code : 'INTERNAL_ERROR';
-const nativeStackGetter = Object.getOwnPropertyDescriptor(new Error(), 'stack')?.get;
 export function safeErrorCode(error: unknown): string {
   if (error instanceof ZodError) return 'INVALID_INPUT';
   if (error instanceof ServiceError) return allowedCode(error.code);
@@ -65,29 +65,18 @@ export function createLogger(options: {
   let closing: Promise<void> | undefined;
   const secrets = () => [...new Set([...(options.knownSecrets ?? []), ...(getLogContext()?.secrets ?? [])])];
   function errorDetails(error: unknown) {
-    const errorCode = safeErrorCode(error);
+    const properties = errorProperties(error, config.LOG_INCLUDE_STACK);
+    const errorCode = diagnosticErrorCode(error);
     const ctx = getLogContext();
     if (error && typeof error === 'object') {
-      if (ctx?.seenErrors.has(error)) return { errorCode };
+      if (ctx?.seenErrors.has(error)) return { errorCode, errorRepeated: true };
       ctx?.seenErrors.add(error);
     }
-    // Error messages are deliberately controlled, never copied from untrusted exceptions.
-    const errorMessage = errorCode === 'TRANSACTION_NOT_FOUND' ? 'Transaction was not found in the configured search window' :
-      errorCode === 'ETIMEDOUT' ? 'Upstream operation timed out' : errorCode === 'ABORT_ERR' ? 'Operation was cancelled' :
-      errorCode === 'APIC_AUTHENTICATION_FAILED' ? 'API Connect authentication failed' :
-      errorCode.startsWith('API_') ? 'API identity or specification operation failed' : 'Operation failed';
-    let stack: string[] | undefined;
-    if (config.LOG_INCLUDE_STACK && error instanceof Error) {
-      const descriptor = Object.getOwnPropertyDescriptor(error, 'stack');
-      const raw = descriptor && 'value' in descriptor ? descriptor.value :
-        descriptor?.get === nativeStackGetter ? nativeStackGetter?.call(error) : undefined;
-      if (typeof raw === 'string') stack = raw.slice(0, 16384).split('\n').slice(1).flatMap(line => {
-        // Only project frame locations, without the first line/message, eval text or remote URLs.
-        const match = /(?:^|[/\\])((?:dist[/\\])?src[/\\][a-zA-Z0-9_./\\-]+\.(?:ts|js):\d+:\d+)/.exec(line);
-        return match ? [match[1]!.replaceAll('\\', '/')] : [];
-      }).slice(0, 12);
-    }
-    return { errorCode, errorMessage, ...(stack?.length ? { stack } : {}) };
+    const { name, message, code: _code, stack, cause, errors, ...details } = properties;
+    return { errorCode, ...(name === undefined ? {} : { errorName: name }),
+      ...(message === undefined ? {} : { errorMessage: message }), ...(stack === undefined ? {} : { stack }),
+      ...(cause === undefined ? {} : { cause }), ...(errors === undefined ? {} : { errors }),
+      ...(Object.keys(details).length ? { errorDetails: details } : {}) };
   }
   function write(level: LogLevel, event: string, fields: Record<string, unknown> = {}, body?: PreparedBody) {
     if (closing || !core.isLevelEnabled(level)) return;
@@ -95,24 +84,26 @@ export function createLogger(options: {
       const ctx = getLogContext();
       if (Object.getPrototypeOf(fields) !== Object.prototype && Object.getPrototypeOf(fields) !== null) throw new Error('Unsafe metadata');
       const descriptors = Object.entries(Object.getOwnPropertyDescriptors(fields)).filter(([, descriptor]) => descriptor.enumerable);
-      if (descriptors.length > 128 || descriptors.some(([, descriptor]) => !('value' in descriptor))) throw new Error('Unsafe metadata');
       const data: Record<string, unknown> = Object.create(null);
-      for (const [key, descriptor] of descriptors) data[key] = descriptor.value;
+      for (const [key, descriptor] of descriptors.slice(0, 128)) data[key] = 'value' in descriptor ? descriptor.value : omission('unsafe-accessor');
+      if (descriptors.length > 128) data.metadataOmittedReason = 'field-count-limit';
       const internalRequestId = data.internalRequestId;
       delete data.internalRequestId;
       delete data.level; // Pino owns the level field; metadata cannot create a duplicate/spoof it.
-      delete data.errorMessage; delete data.stack; // Use the controlled error serializer below.
+      if (!config.LOG_INCLUDE_STACK) delete data.stack;
+      const privateBody = data.suppressErrorBodies === true; delete data.suppressErrorBodies;
       const error = data.error; delete data.error;
-      if (error !== undefined) Object.assign(data, errorDetails(error));
-      if (typeof data.url === 'string') {
-        try { for (const [key, value] of new URL(data.url, 'http://request.local').searchParams) if (isSensitiveField(key, additionalFields)) rememberSensitive(value); } catch { /* URL itself will be omitted. */ }
-        data.url = safeUrl(data.url, secrets(), data.direction === 'incoming', additionalFields);
+      if (error !== undefined) {
+        Object.defineProperty(data, ERROR_DIAGNOSTICS, { value: true });
+        const details = errorDetails(error), operationCode = data.errorCode;
+        Object.assign(data, details);
+        if (details.errorCode === null && operationCode !== undefined) data.errorCode = operationCode;
+        else if (operationCode !== undefined && operationCode !== details.errorCode) data.operationErrorCode = operationCode;
       }
-      if (typeof data.path === 'string') data.path = safeUrl(data.path, secrets(), true, additionalFields);
-      const masked = maskValue(data, { secrets: secrets(), additionalFields, onSensitive: rememberSensitive }) as Record<string, unknown>;
+      if (privateBody || (error && typeof error === 'object' && hasPrivateHttpBody(error))) Object.defineProperty(data, PRIVATE_HTTP_BODY, { value: true });
+      const masked = maskValue(data, { secrets: secrets(), additionalFields, includeStack: config.LOG_INCLUDE_STACK }) as Record<string, unknown>;
       core[level]({ ...masked, ...(body && prepared.has(body) ? body : {}),
         timestamp: (options.timestamp?.() ?? new Date()).toISOString(), event: events.has(event) ? event : 'DIAGNOSTIC',
-        ...(data.errorCode === null ? { errorCode: null } : typeof data.errorCode === 'string' ? { errorCode: allowedCode(data.errorCode) } : {}),
         requestId: ctx?.requestId ?? (typeof internalRequestId === 'string' ? internalRequestId : randomUUID()),
         ...(ctx?.spanId ? { spanId: ctx.spanId, parentSpanId: ctx.parentSpanId ?? null } : {}),
         ...(ctx?.transaction.id ? { transactionId: '***MASKED***', transactionRef: ctx.transaction.ref } : {}),
@@ -123,19 +114,26 @@ export function createLogger(options: {
     if (!value || typeof value !== 'object' || Object.isFrozen(value)) return;
     Object.freeze(value); for (const child of Object.values(value)) freeze(child);
   }
-  function prepareBody(value: unknown, rawText = false): PreparedBody {
+  function prepareBody(value: unknown, rawText = false, contentType?: string): PreparedBody {
     let result: PreparedBody;
-    if (getLogContext()?.privacy.limited) result = { bodyOmittedReason: 'masking-budget', loggedBytes: 0 };
-    else if (rawText && typeof value === 'string') {
-      if (Buffer.byteLength(value) > 1048576) result = { bodyOmittedReason: 'inspection-limit', loggedBytes: 0 };
+    if (rawText && (typeof value === 'string' || value instanceof Uint8Array)) {
+      const bytes = typeof value === 'string' ? Buffer.from(value) : value;
+      const textual = !contentType || /^(?:text\/(?!event-stream\b)[a-z0-9.+-]+|application\/(?:[a-z0-9.+-]*(?:json|xml|yaml)|x-www-form-urlencoded))(?:\s*;|$)/i.test(contentType);
+      if (bytes.byteLength > 1048576) result = { bodyOmittedReason: 'inspection-limit', loggedBytes: 0 };
       else {
-        try { result = boundedBody(JSON.parse(value), config.LOG_HTTP_BODY_MAX_BYTES, { secrets: secrets(), additionalFields, onSensitive: rememberSensitive }); }
-        catch { result = { bodyOmittedReason: 'unsupported-or-invalid-content', loggedBytes: 0 }; }
+        try {
+          const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+          if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(text)) result = { bodyOmittedReason: 'non-textual-content', loggedBytes: 0 };
+          else {
+            let parsed: unknown, readable = textual;
+            if (/^application\/x-www-form-urlencoded(?:;|$)/i.test(contentType ?? '')) parsed = safeUrl('?' + text, secrets(), false, additionalFields).slice(1);
+            else { try { parsed = JSON.parse(text); readable = true; } catch { parsed = text; } }
+            result = readable ? boundedBody(parsed, config.LOG_HTTP_BODY_MAX_BYTES, { secrets: secrets(), additionalFields }) :
+              { bodyOmittedReason: 'binary-or-streaming-content', loggedBytes: 0 };
+          }
+        } catch { result = { bodyOmittedReason: 'invalid-utf8', loggedBytes: 0 }; }
       }
-    } else result = boundedBody(value, config.LOG_HTTP_BODY_MAX_BYTES, { secrets: secrets(), additionalFields, onSensitive: rememberSensitive });
-    if (getLogContext()?.privacy.limited || (result.body && typeof result.body === 'object' && 'omittedReason' in result.body)) {
-      result = { bodyOmittedReason: 'unsafe-or-uninspectable-payload', loggedBytes: 0 };
-    }
+    } else result = boundedBody(value, config.LOG_HTTP_BODY_MAX_BYTES, { secrets: secrets(), additionalFields });
     freeze(result); prepared.add(result); return result;
   }
   return {

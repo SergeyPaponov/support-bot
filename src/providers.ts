@@ -7,7 +7,6 @@ import { ApicTokenManager, requestApicText, type ApicTokenProvider } from './api
 import { getApiConnectEvents } from './apic-analytics.js';
 import { transactionApiIdentity, type ApiIdentity } from './api-identity.js';
 import { traceFunction } from './observability/tracing.js';
-import { rememberSensitive } from './observability/context.js';
 
 const identifyApi = traceFunction('api-identity', 'transactionApiIdentity', transactionApiIdentity);
 
@@ -43,8 +42,6 @@ export class Providers {
   }
   async resolveTransactionApi(logs: LogEntry[]) {
     const identity = identifyApi(logs, this.config);
-    rememberSensitive(identity.name);
-    if (identity.apiRef) rememberSensitive(identity.apiRef);
     if (identity.apiRef) return { apiId: identity.apiRef, identity };
     const derived = this.config.APIC_SPEC_URL_TEMPLATE.replace(/\/\{apiId\}\/document(?=\?|$)/, '/{apiName}');
     const template = this.config.APIC_API_LIST_URL_TEMPLATE ??
@@ -80,7 +77,6 @@ export class Providers {
     throw new ServiceError('UPSTREAM_INVALID_RESPONSE', 'API Connect API list is incomplete or exceeds the pagination budget', 502);
   }
   async spec(apiId: string, identity?: ApiIdentity): Promise<Record<string, unknown>> {
-    rememberSensitive(apiId);
     const url = identity ? this.identityUrl(this.config.APIC_SPEC_URL_TEMPLATE, identity, 'apiId', apiId).href :
       this.config.APIC_SPEC_URL_TEMPLATE.replaceAll('{org}', encodeURIComponent(this.config.APIC_ORG))
         .replaceAll('{catalog}', encodeURIComponent(this.config.APIC_CATALOG)).replaceAll('{apiId}', encodeURIComponent(apiId));

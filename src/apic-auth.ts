@@ -7,6 +7,7 @@ import { parseJson, requestText, UpstreamHttpError, type Fetch } from './http.js
 import { safeErrorCode } from './logger.js';
 import { getLogger, rememberSensitive } from './observability/context.js';
 import { traceFunction } from './observability/tracing.js';
+import { markPrivateHttpError } from './observability/errors.js';
 
 export interface ApicTokenProvider {
   getAccessToken(): Promise<string>;
@@ -23,7 +24,7 @@ export function withApicCredentials<T extends (this: any, ...args: any[]) => any
   } as T;
 }
 function rememberToken(token: string) { usedTokens.getStore()?.add(token); rememberSensitive(token); }
-const authenticationError = () => new ServiceError('APIC_AUTHENTICATION_FAILED', 'API Connect authentication failed', 502);
+const authenticationError = (cause?: unknown) => new ServiceError('APIC_AUTHENTICATION_FAILED', 'API Connect authentication failed', 502, cause === undefined ? undefined : { cause });
 const responseSchema = z.object({
   access_token: z.string().min(1).max(16384).regex(/^[A-Za-z0-9._~+\/-]+=*$/),
   token_type: z.string().regex(/^Bearer$/i),
@@ -97,9 +98,10 @@ export class ApicTokenManager implements ApicTokenProvider {
         expiresAt: new Date(wallStarted + ttl).toISOString(), refreshAt: new Date(wallStarted + ttl - buffer).toISOString() });
       return token;
     } catch (error) {
+      markPrivateHttpError(error);
       logger?.emit('error', 'APIC_TOKEN_REQUEST_FAILED', { ...metadata, status, durationMs: this.now() - started,
-        errorCode: 'APIC_AUTHENTICATION_FAILED', causeCode: safeErrorCode(error), refreshReason: reason });
-      throw authenticationError();
+        errorCode: 'APIC_AUTHENTICATION_FAILED', causeCode: safeErrorCode(error), refreshReason: reason, error, suppressErrorBodies: true });
+      throw authenticationError(error);
     }
   }
 }
@@ -131,7 +133,7 @@ export const requestApicText = traceFunction('apic-auth', 'requestApicText', asy
     if (status === 401 && retryToken !== undefined) tokens.invalidateToken(retryToken);
     logger?.emit('error', 'APIC_AUTH_RETRY_FAILED', { ...metadata, status, durationMs: performance.now() - started,
       errorCode: status === 401 ? 'APIC_AUTHENTICATION_FAILED' : safeErrorCode(error) });
-    if (status === 401) throw authenticationError();
+    if (status === 401) throw authenticationError(error);
     throw error;
   }
 });

@@ -38,5 +38,5 @@ export type Diagnosis = z.infer<typeof diagnosisSchema>;
 export type LogEntry = { id: string; source: 'splunk' | 'api-connect'; data: unknown };
 
 export class ServiceError extends Error {
-  constructor(public code: string, message: string, public status = 502) { super(message); }
+  constructor(public code: string, message: string, public status = 502, options?: ErrorOptions) { super(message, options); }
 }

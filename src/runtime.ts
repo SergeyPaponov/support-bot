@@ -44,15 +44,15 @@ export function startRuntime() {
       server.once('error', error => {
         lifecycle.drain(); shutdown.dispose();
         process.off('uncaughtException', fatalError); process.off('unhandledRejection', fatalError);
-        logger.emit('fatal', 'startup_failed', { errorCode: 'STARTUP_FAILED' });
+        logger.emit('fatal', 'startup_failed', { errorCode: 'STARTUP_FAILED', error });
         void logger.close(1000).then(() => { process.exitCode = 1; });
       });
       server.listen(config.PORT, config.HOST, () => {
         if (lifecycle.markReady()) startup.log('ready', 'success');
       });
       return server;
-    } catch {
-      logger.emit('fatal', 'startup_failed', { errorCode: 'STARTUP_FAILED' });
+    } catch (error) {
+      logger.emit('fatal', 'startup_failed', { errorCode: 'STARTUP_FAILED', error });
       void logger.close(1000).then(() => { process.exitCode = 1; });
       return undefined;
     }

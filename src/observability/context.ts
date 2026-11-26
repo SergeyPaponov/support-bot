@@ -4,7 +4,7 @@ import type { Logger } from '../logger.js';
 
 export type LogContext = {
   logger: Logger; requestId: string; spanId?: string; parentSpanId?: string;
-  transaction: { id?: string; ref?: string }; privacy: { limited: boolean };
+  transaction: { id?: string; ref?: string };
   secrets: Set<string>; seenErrors: WeakSet<object>; http: { errorCode?: string };
 };
 const storage = new AsyncLocalStorage<LogContext>();
@@ -15,7 +15,7 @@ export const getLogger = () => storage.getStore()?.logger ?? backgroundLogger;
 export function setDefaultLogger(logger: Logger | undefined) { backgroundLogger = logger; }
 export function withLogContext<T>(context: LogContext, fn: () => T): T { return storage.run(context, fn); }
 export function createLogContext(logger: Logger, secrets: string[] = []): LogContext {
-  return { logger, requestId: randomUUID(), spanId: randomUUID(), transaction: {}, privacy: { limited: false },
+  return { logger, requestId: randomUUID(), spanId: randomUUID(), transaction: {},
     secrets: new Set(secrets.filter(Boolean)), seenErrors: new WeakSet(), http: {} };
 }
 export function runWithLogContext<T>(logger: Logger, fn: () => T, secrets: string[] = []): T {
@@ -24,7 +24,7 @@ export function runWithLogContext<T>(logger: Logger, fn: () => T, secrets: strin
 export function rememberSensitive(value: string) {
   const context = getLogContext();
   if (!context || !value || context.secrets.has(value)) return;
-  if (context.secrets.size >= 256 || value.length > 4096) { context.privacy.limited = true; return; }
+  if (context.secrets.size >= 256) return;
   context.secrets.add(value);
 }
 export function setTransactionContext(transactionId: string) {

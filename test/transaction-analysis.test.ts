@@ -78,7 +78,8 @@ test('HTTP accepts only transaction_id; exact api_ref preserves org/catalog/vers
   assert.deepEqual(f.calls.map(c => c.url.hostname), ['analytics.example', 'management.example', 'llm.example']);
   assert.equal(f.calls[1]?.url.pathname, '/api/catalogs/dev/internal/apis/maserviceapi%3A1.0.0/document');
   assert.equal((f.calls[1]?.init?.headers as Record<string, string>).authorization, 'Bearer synthetic-apic-secret');
-  assert.ok(!f.logs.text().includes(transactionId) && !f.logs.text().includes(event.api_ref));
+  assert.ok(!f.logs.text().includes(transactionId));
+  assert.ok(f.logs.text().includes(event.api_ref) || f.logs.text().includes(encodeURIComponent(event.api_ref)));
   const context = String(f.calls[2]?.init?.body);
   for (const secret of [transactionId, event.api_ref, event.org_id, event.catalog_id, 'synthetic-apic-secret', f.config.LLM_API_KEY]) assert.ok(!context.includes(secret));
 });

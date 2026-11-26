@@ -1,6 +1,6 @@
 import { performance } from 'node:perf_hooks';
 import { ServiceError } from './contracts.js';
-import { safeErrorCode } from './logger.js';
+import { markPrivateHttpError } from './observability/errors.js';
 import { getLogger } from './observability/context.js';
 import { traceFunction } from './observability/tracing.js';
 
@@ -42,7 +42,7 @@ export const requestText = traceFunction('http', 'requestText', async function(f
             } finally { await reader.cancel().catch(() => {}); }
           }
           if (exceeded) logger.emit('warn', 'HTTP_BODY_OMITTED', { ...metadata, status, reason: 'inspection-limit', loggedBytes: 0 });
-          else logger.writeBody('HTTP_RESPONSE_BODY_IN', { ...metadata, status }, logger.prepareBody(Buffer.concat(chunks).toString('utf8'), true));
+          else logger.writeBody('HTTP_RESPONSE_BODY_IN', { ...metadata, status }, logger.prepareBody(Buffer.concat(chunks), true, response.headers.get('content-type') ?? undefined));
         } catch { logger.emit('warn', 'HTTP_BODY_OMITTED', { ...metadata, status, reason: 'unreadable-body' }); }
       } else await response.body?.cancel().catch(() => {});
       throw new UpstreamHttpError(name, response.status);
@@ -61,15 +61,18 @@ export const requestText = traceFunction('http', 'requestText', async function(f
         chunks.push(value);
       }
     } finally { await reader.cancel().catch(() => {}); }
-    const text = Buffer.concat(chunks).toString('utf8');
+    const bytes = Buffer.concat(chunks), text = bytes.toString('utf8');
     options.validateBody?.(text);
-    if (options.logResponseBody !== false && logger?.wantsBody(status)) logger.writeBody('HTTP_RESPONSE_BODY_IN', { ...metadata, status }, logger.prepareBody(text, true));
+    if (options.logResponseBody !== false && logger?.wantsBody(status)) logger.writeBody('HTTP_RESPONSE_BODY_IN', { ...metadata, status }, logger.prepareBody(bytes, true, response.headers.get('content-type') ?? undefined));
     return text;
   } catch (error) {
+    if (options.logResponseBody === false) markPrivateHttpError(error);
     logger?.emit('error', 'HTTP_UPSTREAM_ERROR', { ...metadata, status, durationMs: performance.now() - started,
-      errorCode: safeErrorCode(error), error });
+      suppressErrorBodies: options.logResponseBody === false, error });
     if (error instanceof ServiceError) throw error;
-    throw new ServiceError('UPSTREAM_UNAVAILABLE', `${name} request failed or timed out`);
+    const wrapped = new ServiceError('UPSTREAM_UNAVAILABLE', `${name} request failed or timed out`, 502, { cause: error });
+    if (options.logResponseBody === false) markPrivateHttpError(wrapped);
+    throw wrapped;
   }
 });
 export function parseJson(text: string, name: string): unknown {

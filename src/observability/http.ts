@@ -14,11 +14,11 @@ export function logHttpParserErrors(server: Server, logger: Logger) {
       const metadata = { direction: 'incoming', method: 'UNKNOWN', path: '/', url: '/' };
       logger.emit('info', 'HTTP_REQUEST_IN', metadata);
       if (error.code === 'ECONNRESET' || !socket.writable) {
-        logger.emit('warn', 'HTTP_REQUEST_ABORTED', { ...metadata, status: null, errorCode: 'ECONNRESET' });
+        logger.emit('warn', 'HTTP_REQUEST_ABORTED', { ...metadata, status: null, errorCode: 'ECONNRESET', error });
         socket.destroy(); return;
       }
       const status = error.code === 'HPE_HEADER_OVERFLOW' ? 431 : 400;
-      logger.emit('warn', 'HTTP_REQUEST_ERROR', { ...metadata, status, errorCode: 'INVALID_BODY' });
+      logger.emit('warn', 'HTTP_REQUEST_ERROR', { ...metadata, status, errorCode: 'INVALID_BODY', error });
       logger.emit('info', 'HTTP_RESPONSE_OUT', { ...metadata, status, durationMs: 0 });
       // Match Node's default parser-error response and close the invalid connection.
       socket.end(`HTTP/1.1 ${status} ${status === 431 ? 'Request Header Fields Too Large' : 'Bad Request'}\r\nConnection: close\r\n\r\n`);

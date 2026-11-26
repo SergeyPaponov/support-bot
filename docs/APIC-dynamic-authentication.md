@@ -173,9 +173,13 @@ retain their existing body logging policy and limits.
 Events contain operation, generated requestId/spans, actual HTTP status or null
 where available, duration, expiry/refresh timestamps, safe reason/error codes and
 retry metadata. Resource HTTP metadata uses `retryAttempt: 0` for the original
-attempt, `1` for its only auth-related retry. Raw exceptions/causes, credentials,
-Authorization, token values and grant bodies are never serialized. Existing error
-serialization keeps only controlled messages/codes and sanitized frame locations.
+attempt, `1` for its only auth-related retry. The subsequent
+[targeted logging revision](targeted-logging-masking.md) preserves original exception
+messages, codes, causes, stack frames and transport metadata, masking sensitive
+fields/credential fragments instead of substituting generic diagnostics. Grant
+bodies, auth response bodies and error-carried copies remain excluded at all levels.
+When the original exception code differs from an operation marker, both are kept
+as `errorCode` and `operationErrorCode`; the public APIC error contract is unchanged.
 
 Configured credentials are included in the existing logger/sanitizer known-secret
 inputs. Each token returned from the manager is registered in **that caller's**

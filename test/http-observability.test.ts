@@ -79,7 +79,8 @@ test('every incoming request is correlated, including probes, invalid JSON, auth
       if (cases[index]!.status >= 400) assert.ok(records.some(r => r.event === 'HTTP_REQUEST_ERROR'));
     }
     const text = f.lines.join('');
-    for (const raw of ['private incoming body', 'private-json-secret', 'private-query-value', 'unknown-private-identifier']) assert.ok(!text.includes(raw));
+    for (const raw of ['private incoming body', 'private-json-secret', 'private-query-value']) assert.ok(!text.includes(raw));
+    assert.ok(text.includes('/unknown-private-identifier'));
     assert.ok(f.records().some(r => r.event === 'HTTP_RESPONSE_BODY_OUT' && r.status === 400));
   } finally { await app.close(); await f.logger.close(); }
 });
@@ -105,7 +106,8 @@ test('upstream HTTP status errors retain their status/body, while transport fail
     assert.equal(records.filter(r => r.event === 'HTTP_RESPONSE_BODY_IN').length, 3);
     const transport = records.filter(r => r.event === 'HTTP_UPSTREAM_ERROR' && r.status === null);
     assert.deepEqual(transport.map(r => r.errorCode), ['ETIMEDOUT', 'ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND', 'CERT_HAS_EXPIRED', 'ERR_TLS_CERT_ALTNAME_INVALID', 'ABORT_ERR']);
-    for (const raw of ['private-success-token', 'private-error-token', 'private-query-token', 'private-transport-error']) assert.ok(!f.lines.join('').includes(raw));
+    for (const raw of ['private-success-token', 'private-error-token', 'private-query-token']) assert.ok(!f.lines.join('').includes(raw));
+    assert.ok(transport.every(r => r.errorMessage === 'private-transport-error'));
   } finally { await f.logger.close(); }
 });
 
@@ -138,7 +140,9 @@ test('response inspection never consumes a body twice, mutates application data 
     await f.logger.flush();
     assert.equal(cancelled, true);
     assert.ok(!f.lines.join('').includes('private-body-secret'));
-    assert.ok(!f.lines.join('').includes('uninspectable-private-html'));
+    assert.ok(f.lines.join('').includes('uninspectable-private-html'));
+    const binary = f.logger.prepareBody(Buffer.from([0, 1, 2]), true, 'application/octet-stream');
+    f.logger.writeBody('HTTP_RESPONSE_BODY_IN', { status: 200 }, binary); await f.logger.flush();
     assert.ok(f.records().some(r => r.event === 'HTTP_BODY_OMITTED'));
   } finally { await f.logger.close(); }
 });
