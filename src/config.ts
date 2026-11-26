@@ -11,6 +11,16 @@ const credential = z.string().min(1).refine(value => value.trim().length > 0, 'M
 const tokenSeconds = (minimum: number) => z.preprocess(value =>
   typeof value === 'string' && !value.trim() ? NaN : value,
   z.coerce.number().int().min(minimum).max(2147483647));
+const draftSpecFields = ['{org}', '{draft-api-name}', '{draft-api-version}'];
+export const isDraftSpecTemplate = (value: string) => /\{draft-api-(?:name|version)\}|\/drafts\/draft-apis\//.test(value);
+const specEndpoint = endpoint.refine(value => {
+  if (!isDraftSpecTemplate(value)) return value.includes('{apiId}');
+  if (!draftSpecFields.every(field => value.includes(field))) return false;
+  const placeholders = [...value.matchAll(/\{[^{}]+\}/g)].map(match => match[0]);
+  const url = new URL(value);
+  return placeholders.every(field => draftSpecFields.includes(field)) &&
+    !/[{}]/.test(url.origin) && !/[{}]/.test(url.search);
+}, 'Use {org}, {draft-api-name}, {draft-api-version} in the draft document path, or {apiId} for a legacy document template');
 const configSchema = z.object({
   HOST: z.string().default('127.0.0.1'),
   PORT: z.coerce.number().int().min(0).max(65535).default(3000),
@@ -23,7 +33,7 @@ const configSchema = z.object({
   APIC_ORG: z.string().regex(/^[A-Za-z0-9_-]+$/),
   APIC_CATALOG: z.string().regex(/^[A-Za-z0-9_-]+$/),
   APIC_TRANSACTION_FIELD: z.enum(['global_transaction_id', 'transaction_id']).default('global_transaction_id'),
-  APIC_SPEC_URL_TEMPLATE: endpoint.refine(value => value.includes('{apiId}'), 'Include {apiId} in the spec URL'),
+  APIC_SPEC_URL_TEMPLATE: specEndpoint,
   APIC_API_LIST_URL_TEMPLATE: endpoint.refine(value => value.includes('{apiName}'), 'Include {apiName} in the API list URL').optional(),
   APIC_TOKEN_URL: endpoint.refine(value => {
     const url = new URL(value);

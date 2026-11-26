@@ -1,11 +1,11 @@
 import { parseDocument } from 'yaml';
 import { z } from 'zod';
-import type { Config } from './config.js';
+import { isDraftSpecTemplate, type Config } from './config.js';
 import { ServiceError, type AnalyticsSearchInput, type LogEntry } from './contracts.js';
 import { parseJson, type Fetch } from './http.js';
 import { ApicTokenManager, requestApicText, type ApicTokenProvider } from './apic-auth.js';
 import { getApiConnectEvents } from './apic-analytics.js';
-import { transactionApiIdentity, type ApiIdentity } from './api-identity.js';
+import { parseApiReference, transactionApiIdentity, type ApiIdentity } from './api-identity.js';
 import { traceFunction } from './observability/tracing.js';
 
 const identifyApi = traceFunction('api-identity', 'transactionApiIdentity', transactionApiIdentity);
@@ -40,8 +40,29 @@ export class Providers {
     }
     return url;
   }
+  private draftDocumentUrl(identity?: ApiIdentity) {
+    const ref = parseApiReference(identity?.apiRef);
+    if (!identity?.orgName || !identity.version) {
+      throw new ServiceError('API_IDENTITY_UNRESOLVED', 'Draft document retrieval requires transaction org_name and an exact API name and version', 422);
+    }
+    if ((identity.apiRef && (!ref || ref.name !== identity.name || ref.version !== identity.version)) || !identity.orgAliases.includes(identity.orgName)) {
+      throw new ServiceError('API_IDENTITY_AMBIGUOUS', 'Transaction metadata does not identify a single draft API and organization', 422);
+    }
+    const template = this.config.APIC_SPEC_URL_TEMPLATE;
+    const url = new URL(template.replaceAll('{org}', encodeURIComponent(identity.orgName))
+      .replaceAll('{draft-api-name}', encodeURIComponent(identity.name))
+      .replaceAll('{draft-api-version}', encodeURIComponent(identity.version)));
+    if (url.origin !== new URL(template).origin) throw new ServiceError('API_SCOPE_MISMATCH', 'Draft document origin must remain server-configured', 422);
+    return url.href;
+  }
   async resolveTransactionApi(logs: LogEntry[]) {
     const identity = identifyApi(logs, this.config);
+    if (isDraftSpecTemplate(this.config.APIC_SPEC_URL_TEMPLATE)) {
+      // Validate before any Management request. Drafts need an exact version;
+      // a published catalog listing cannot reliably identify a draft document.
+      this.draftDocumentUrl(identity);
+      return { apiId: identity.apiRef ?? `${identity.name}:${identity.version}`, identity };
+    }
     if (identity.apiRef) return { apiId: identity.apiRef, identity };
     const derived = this.config.APIC_SPEC_URL_TEMPLATE.replace(/\/\{apiId\}\/document(?=\?|$)/, '/{apiName}');
     const template = this.config.APIC_API_LIST_URL_TEMPLATE ??
@@ -77,7 +98,8 @@ export class Providers {
     throw new ServiceError('UPSTREAM_INVALID_RESPONSE', 'API Connect API list is incomplete or exceeds the pagination budget', 502);
   }
   async spec(apiId: string, identity?: ApiIdentity): Promise<Record<string, unknown>> {
-    const url = identity ? this.identityUrl(this.config.APIC_SPEC_URL_TEMPLATE, identity, 'apiId', apiId).href :
+    const url = isDraftSpecTemplate(this.config.APIC_SPEC_URL_TEMPLATE) ? this.draftDocumentUrl(identity) :
+      identity ? this.identityUrl(this.config.APIC_SPEC_URL_TEMPLATE, identity, 'apiId', apiId).href :
       this.config.APIC_SPEC_URL_TEMPLATE.replaceAll('{org}', encodeURIComponent(this.config.APIC_ORG))
         .replaceAll('{catalog}', encodeURIComponent(this.config.APIC_CATALOG)).replaceAll('{apiId}', encodeURIComponent(apiId));
     const text = await this.get('API Connect', url);

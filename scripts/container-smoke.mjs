@@ -33,7 +33,7 @@ function docker(args, input) {
 const env = {
   HOST: '0.0.0.0', PORT: '3000', SERVER_API_KEY: 'wp2-synthetic-server-key-at-least-24',
   APIC_PLATFORM_URL: 'http://127.0.0.1:3999', APIC_ANALYTICS_SERVICE: 'analytics', APIC_ORG: 'org', APIC_CATALOG: 'catalog',
-  APIC_SPEC_URL_TEMPLATE: 'http://127.0.0.1:3999/spec/{apiId}',
+  APIC_SPEC_URL_TEMPLATE: 'http://127.0.0.1:3999/api/orgs/{org}/drafts/draft-apis/{draft-api-name}/{draft-api-version}/document',
   APIC_TOKEN_URL: 'https://127.0.0.1:4000/api/token', APIC_TOKEN_USERNAME: 'wp-synthetic-user',
   APIC_TOKEN_PASSWORD: 'wp-synthetic-password', APIC_TOKEN_REALM: 'provider/wp-synthetic-idp',
   APIC_TOKEN_CLIENT_ID: 'wp-synthetic-client', APIC_TOKEN_CLIENT_SECRET: 'wp-synthetic-client-secret',
@@ -78,7 +78,7 @@ assert.equal(policy.freeText, external ? 'exclude' : 'classify');
 const input = {transaction_id:'tx-wp2'};
 const raw = 'AB-12#C';
 const schema = {openapi:'3.0.3',info:{version:'1.0.0','x-ibm-name':'api-wp2'},paths:{'/payments':{post:{requestBody:{content:{'application/json':{schema:{type:'object',properties:{accountNumber:{type:'string',pattern:'^[A-Z]{2}-[0-9]{2}[A-Z]$'}}}}}}}}}};
-let completions = 0, authCalls = 0;
+let completions = 0, authCalls = 0, documentCalls = 0;
 const dynamicToken = 'wp-synthetic-dynamic-access-token';
 const authentication = createTlsServer({ key: readFileSync('/etc/support-bot/mock-auth/key.pem'),
   cert: readFileSync('/etc/support-bot/mock-auth/cert.pem') }, async (req,res) => {
@@ -100,9 +100,13 @@ const upstream = createServer(async (req, res) => {
     let text = '';
     for await (const chunk of req) text += chunk;
     res.setHeader('Content-Type','application/json');
-    if(req.url.startsWith('/analytics/')||req.url.startsWith('/spec/')) assert.equal(req.headers.authorization,'Bearer '+dynamicToken);
+    if(req.url.startsWith('/analytics/')||req.url.startsWith('/api/orgs/')) assert.equal(req.headers.authorization,'Bearer '+dynamicToken);
     if (req.url.startsWith('/analytics/')) return res.end(JSON.stringify({total:1,events:[{id:'event-1',global_transaction_id:input.transaction_id,datetime:new URL(req.url,'http://localhost').searchParams.get('end'),api_ref:'api-wp2:1.0.0',org_name:'org',catalog_name:'catalog',status:400,method:'POST',operation_path:'/payments',request_content_type:'application/json',request_body:{accountNumber:raw},message:'pattern validation error'}]}));
-    if (req.url.startsWith('/spec/')) return res.end(JSON.stringify(schema));
+    if (req.url.startsWith('/api/orgs/')) {
+      assert.equal(req.url, '/api/orgs/org/drafts/draft-apis/api-wp2/1.0.0/document');
+      documentCalls++;
+      return res.end(JSON.stringify(schema));
+    }
     assert.equal(req.url, '/llm');
     const body = JSON.parse(text);
     const context = JSON.parse(body.messages.find(m=>m.role==='user').content);
@@ -136,6 +140,7 @@ try {
   const result=await response.json();
   assert.equal(result.transactionId,input.transaction_id);
   assert.equal(completions,1);
+  assert.equal(documentCalls,1,'one exact draft document request without catalog discovery');
   assert.equal(authCalls,1,'Analytics and Management must reuse one cached token');
   assert.equal(JSON.stringify(result).includes(raw),false);
   const removed=await fetch('http://127.0.0.1:3000/mcp',{method:'POST',headers,body:'{}'});

@@ -6,8 +6,14 @@ const versionPattern = /^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,254}$/;
 const scopePattern = /^[A-Za-z0-9_-]{1,200}$/;
 export type ApiIdentity = {
   name: string; version?: string; apiRef?: string;
-  org: string; catalog: string; orgAliases: string[]; catalogAliases: string[];
+  org: string; orgName?: string; catalog: string; orgAliases: string[]; catalogAliases: string[];
 };
+export function parseApiReference(value: unknown): { name: string; version: string } | undefined {
+  if (typeof value !== 'string') return undefined;
+  const parts = value.split(':');
+  if (parts.length !== 2 || !namePattern.test(parts[0]!) || !versionPattern.test(parts[1]!)) return undefined;
+  return { name: parts[0]!, version: parts[1]! };
+}
 function conflict(): never {
   throw new ServiceError('API_IDENTITY_AMBIGUOUS', 'Transaction metadata does not identify a single API and scope', 422);
 }
@@ -28,10 +34,9 @@ export function transactionApiIdentity(logs: LogEntry[], config: Config): ApiIde
   for (const log of logs) {
     if (!object(log.data)) continue;
     const event = object(log.data.event) ? log.data.event : log.data;
-    const ref = typeof event.api_ref === 'string' ? event.api_ref.split(':') : [];
-    const validRef = ref.length === 2 && namePattern.test(ref[0]!) && versionPattern.test(ref[1]!);
-    if (validRef) {
-      refs.add(event.api_ref as string); names.add(ref[0]!); versions.add(ref[1]!);
+    const ref = parseApiReference(event.api_ref);
+    if (ref) {
+      refs.add(event.api_ref as string); names.add(ref.name); versions.add(ref.version);
     } else if (typeof event.api_name === 'string' && namePattern.test(event.api_name)) {
       names.add(event.api_name);
     }
@@ -59,5 +64,5 @@ export function transactionApiIdentity(logs: LogEntry[], config: Config): ApiIde
     return { selected: configured, aliases: aliases.length ? aliases : [configured] };
   }
   const org = scope('org', config.APIC_ORG), catalog = scope('catalog', config.APIC_CATALOG);
-  return { apiRef, name, version, org: org.selected, catalog: catalog.selected, orgAliases: org.aliases, catalogAliases: catalog.aliases };
+  return { apiRef, name, version, org: org.selected, orgName: one(scopes.org_name!), catalog: catalog.selected, orgAliases: org.aliases, catalogAliases: catalog.aliases };
 }
