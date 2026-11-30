@@ -4,9 +4,9 @@ TypeScript-сервер диагностики API-транзакций. Сер�
 
 Контейнеризация и ручное развёртывание на OpenShift: [WP2: build, manifests, policy/CA mounts и проверки](deploy/openshift/README.md). Production image собирается через `docker build -f Containerfile -t support-bot:wp2 .`; повторяемый container smoke test — `node scripts/container-smoke.mjs support-bot:wp2`.
 
-Целевая версия: **API Connect 10.0.8.10**. Источник логов — только нативный Analytics API API Connect, доступный через Platform API host (тот же API используется интерфейсом API Manager). Management API предоставляет спецификации. Прямое подключение к DataPower больше не требуется. LLM-коннектор по умолчанию использует OpenAI-compatible Chat Completions.
+Целевая версия: **API Connect 10.0.8.10**. Источник логов — только нативный Analytics API API Connect, доступный через Platform API host (тот же API используется интерфейсом API Manager). Management API предоставляет спецификации. Прямое подключение к DataPower больше не требуется. LLM-коннектор принимает prompt в `text` и два base64-файла в `files`.
 
-В этой ветке Splunk полностью исключён из извлечения логов: `SPLUNK_*` не требуются и игнорируются, запросы в Splunk не выполняются. Для совместимости REST поле `sources.splunk` сохранено и всегда равно `0`; evidence ссылается на `apic:*`. Успешный пустой поиск Analytics возвращает `404 TRANSACTION_NOT_FOUND`, ошибка Analytics прерывает анализ; fallback на другой источник отсутствует. Получение спецификации, sanitization policy, логика анализа и auth сохранены; observability и дополнительная защита размера LLM response описаны ниже.
+В этой ветке Splunk полностью исключён из извлечения логов: `SPLUNK_*` не требуются и игнорируются, запросы в Splunk не выполняются. Для совместимости REST поле `sources.splunk` сохранено и всегда равно `0`; логи имеют IDs `apic:*`. Успешный пустой поиск Analytics возвращает `404 TRANSACTION_NOT_FOUND`, ошибка Analytics прерывает анализ; fallback на другой источник отсутствует. Swagger извлекается из draft API, а коннектор возвращает Markdown в поле `analysis`; sanitization policy и auth сохранены. Observability и защита размера LLM response описаны ниже.
 
 ```mermaid
 flowchart LR
@@ -42,7 +42,7 @@ Logging masker использует точные имена чувствител
 
 В operational logs видны исходные upstream statuses, error messages, transport codes, causes и полные stack traces (`LOG_INCLUDE_STACK=true`), с точечным маскированием credentials внутри текста. JSON response bodies сохраняют структуру; текстовые/HTML/YAML/form error bodies остаются читаемыми. Неинспектируемая часть получает локальный `omittedReason`, безопасные соседние поля сохраняются. Default body limit — 64 KiB после маскирования; auth bodies, входящие и исходящие request bodies остаются исключены, включая их копии в HTTP exceptions. Все HTTP requests, включая probes и ранние отказы, получают metadata logs; analysis events остаются только у `/api/analyze`. Маскирование не является универсальной DLP-гарантией: **production overrides `LOG_LEVEL=info`, `LOG_HTTP_BODY=none` и согласование body logging по security/data governance остаются рекомендованными**. Политика, примеры и результаты: [targeted diagnostic logging](docs/targeted-logging-masking.md).
 
-Файлы ротируются **до** записи, с учётом UTF-8 JSONL и newline: максимум 5 MiB на файл, 5 файлов включая active, 25 MiB на экземпляр. Очередь асинхронная, ограничена 1 MiB; переполнение безопасно отбрасывает записи с диагностикой. Файловая ошибка не прерывает анализ и включает stdout fallback. LLM generated content проверяется отдельно: максимум 2 MiB UTF-8, `LLM_RESPONSE_TOO_LARGE` (HTTP 502) без обрезки JSON; prompt дополнен ограничением, существующий `max_tokens=2500` сохранён. Остальные upstream limits/timeouts сохранены.
+Файлы ротируются **до** записи, с учётом UTF-8 JSONL и newline: максимум 5 MiB на файл, 5 файлов включая active, 25 MiB на экземпляр. Очередь асинхронная, ограничена 1 MiB; переполнение безопасно отбрасывает записи с диагностикой. Файловая ошибка не прерывает анализ и включает stdout fallback. LLM generated content проверяется отдельно: максимум 2 MiB UTF-8, `LLM_RESPONSE_TOO_LARGE` (HTTP 502) без обрезки; prompt дополнен ограничением. Новый connector contract не принимает `max_tokens=2500`: generation settings нужно настроить на коннекторе. Остальные upstream limits/timeouts сохранены.
 
 Полная конфигурация, архитектура, примеры корреляции и отчёт WP3.1: [docs/WP3.1-observability.md](docs/WP3.1-observability.md). `.env.example` содержит все defaults. На Linux и Windows `npm start` создаёт `logs` в текущем каталоге; `LOG_DIR` может указывать другой доступный на запись каталог. OpenShift использует отдельный ephemeral `emptyDir` для файлов, сохраняя read-only root filesystem и arbitrary UID.
 
@@ -77,7 +77,7 @@ curl http://127.0.0.1:3000/api/analyze \
   }'
 ```
 
-Тело запроса строго содержит только `transaction_id`: 1–128 ASCII букв, цифр или `_.:-`. Старые `transactionId`, `apiId`, `from`, `to`, а также любые дополнительные поля отклоняются с HTTP 400. Авторизация и Origin policy сохранены. Успешный ответ сохраняет прежние camelCase поля `transactionId`, `apiId`, `diagnosis`, `sources`, `warnings`.
+Тело запроса строго содержит только `transaction_id`: 1–128 ASCII букв, цифр или `_.:-`. Старые `transactionId`, `apiId`, `from`, `to`, а также любые дополнительные поля отклоняются с HTTP 400. Авторизация и Origin policy сохранены. Успешный JSON-ответ содержит `transactionId`, `apiId`, `analysis` (Markdown string), `sources`, `warnings`. При обновлении клиента замените чтение прежнего объекта `diagnosis` на строку `analysis`.
 
 ### Transaction-only lookup: фиксированное окно и API identity
 
@@ -112,7 +112,7 @@ APIC_SPEC_URL_TEMPLATE=https://platform.example/api/orgs/{org}/drafts/draft-apis
 
 При обновлении замените старый template в существующей runtime-конфигурации: автоматического переписывания `.env` нет. Явно заданные legacy templates с `{apiId}` остаются совместимыми с прежним catalog/custom routing и прежним name-list fallback (`APIC_API_LIST_URL_TEMPLATE` с `{apiName}` либо вывод из `/apis/{apiId}/document`). В draft-режиме list template не используется.
 
-Резолвинг API меняет только получение входов для анализа. Sanitization policy, response/evidence validation, authentication, concurrency и upstream timeout сохранены. WP3.1 отдельно добавляет ограничение размера LLM response и observability. Transaction ID в требуемом сообщении 404 — часть HTTP error response; logging masker скрывает его в DEBUG response body и использует только process-local `transactionRef` для корреляции.
+Резолвинг API меняет только получение входов для анализа. Sanitization policy, authentication, concurrency и upstream timeout сохранены. Markdown-контракт заменяет прежний JSON diagnosis/evidence validation; ограничения размера LLM response и observability продолжают действовать. Transaction ID в требуемом сообщении 404 — часть HTTP error response; logging masker скрывает его в DEBUG response body и использует только process-local `transactionRef` для корреляции.
 
 Ответ HTTP 200:
 
@@ -120,24 +120,13 @@ APIC_SPEC_URL_TEMPLATE=https://platform.example/api/orgs/{org}/drafts/draft-apis
 {
   "transactionId": "tx-42",
   "apiId": "payments:1.0",
-  "diagnosis": {
-    "summary": "Отсутствует обязательный заголовок",
-    "probableCause": "Gateway отклонил запрос без X-Client-Id",
-    "confidence": "high",
-    "evidence": [{
-      "logId": "apic:1",
-      "specPointer": "/paths/~1payments/post",
-      "explanation": "Лог сообщает об отсутствии заголовка, обязательного для операции"
-    }],
-    "nextSteps": ["Проверить передачу X-Client-Id клиентом"],
-    "missingInformation": []
-  },
+  "analysis": "### Анализ\nGateway отклонил запрос без обязательного заголовка (apic:1).\n\n### Пример исправления\n```bash\ncurl --request POST '<API_BASE_URL><API_PATH>' --header 'X-Client-Id: <REQUIRED_VALUE>'\n```\n\n### Ожидаемый ответ (пример)\n```http\nHTTP/1.1 200 OK\n```\nПуть и значения необходимо сверить со спецификацией.\n",
   "sources": { "splunk": 0, "apiConnect": 1, "specification": "API Connect" },
   "warnings": []
 }
 ```
 
-Это пример формата, а не результат проверки реальной транзакции. Причина — вывод LLM, а не детерминированное доказательство. Сервис проверяет формат и существование ссылок, но не истинность рассуждения модели. Без evidence уверенность принудительно `low`.
+Это пример формата, а не результат проверки реальной транзакции. Для application errors 4xx prompt запрашивает объяснение, corrected curl и пример ожидаемого ответа. Для других ошибок не требуется искусственно исправлять клиентский запрос. При недостаточных данных модель должна обозначать ограничения; secrets, неизвестные и защищённые значения заменяются placeholders. Причина и примеры — вывод LLM, не доказательство и не проверенный исполняемый запрос. Сервер curl не выполняет. Проверяются envelope, непустой текст и byte limits; свободный Markdown больше не проходит JSON diagnosis/evidence-pointer validation и не получает принудительный `confidence=low`. Упоминания log IDs и спецификации в тексте не проверяются автоматически.
 
 Ошибки REST: `400` некорректный ввод, `401` авторизация, `403` Origin, `404` транзакция не найдена за последние 14 суток, `422` превышен бюджет контекста/логов или API identity неоднозначна, `429` заняты слоты анализа, `502` ошибка источника, спецификации или LLM, `503` приложение ещё не готово или останавливается. Ответ: `{"error":{"code":"...","message":"..."}}`. Ошибка обязательного источника прерывает анализ; `TRANSACTION_NOT_FOUND` возвращается только после успешного пустого поиска Analytics.
 
@@ -145,7 +134,39 @@ APIC_SPEC_URL_TEMPLATE=https://platform.example/api/orgs/{org}/drafts/draft-apis
 
 - **API Connect Analytics**: нативный `GET /analytics/{service}/catalogs/{org}/{catalog}/events` на `APIC_PLATFORM_URL`, заголовки `Authorization: Bearer <dynamic-access-token>` и `Accept: application/json`. Параметры `start`, `end`, `global_transaction_id=equals:<transaction_id>` (либо `transaction_id`, если настроено `APIC_TRANSACTION_FIELD`), `limit=100`, `offset`. Точное сравнение через `equals:` не позволяет трактовать ID как оператор поиска. Ответ `{total, events: [...]}`; поддерживаются документированный формат `{id, event: {...}}` и плоские события. Повторно проверяются ID транзакции и `datetime`; ID должен соответствовать выбранному полю. По умолчанию используйте `X-Global-Transaction-Id` / `global_transaction_id`, а не произвольный correlation header. Пагинация обрабатывается до полного набора, максимум 200 событий и 20 запросов. Изменение total, дубликаты ID или неполная выборка дают ошибку, а не частичный диагноз. Требуется право `api-analytics:view` в каталоге. API Connect Analytics должен быть настроен на сохранение событий; доступность payload/headers зависит от activity-log policy, retention и задержки ingestion. Это события API-вызовов, а не системный журнал Manager pod. Если нужны именно системные логи Manager, их нужно получать через платформенную систему логирования, например Splunk.
 - **API Connect**: GET по `APIC_SPEC_URL_TEMPLATE`; в `.env.example` указан `/api/orgs/{org}/drafts/draft-apis/{draft-api-name}/{draft-api-version}/document`. Organization name, API name и точная версия извлекаются из Analytics metadata, как описано выше. Ожидается сырой Swagger 2.0 или OpenAPI 3.0/3.1 в JSON/YAML, не ZIP или объект-обёртка. Bearer token выдаёт общий APIC Token Manager; нужен доступ к draft documents. Внешние `$ref` не загружаются. Ошибка получения draft document, включая upstream HTTP 404, остаётся upstream-ошибкой HTTP 502; `TRANSACTION_NOT_FOUND` относится только к успешному пустому поиску Analytics.
-- **LLM**: OpenAI-compatible Chat Completions API: `model`, `messages`, `response_format=json_object`, `temperature=0`, `max_tokens=2500`; ответ `choices[0].message.content` содержит JSON диагноза. Если ваш коннектор имеет другой контракт, меняется слой `Analyzer`, остальные источники независимы.
+- **LLM**: `POST` по `LLM_URL`, `Authorization: Bearer <LLM_API_KEY>`, `Content-Type: application/json`. Тело содержит только `text` и `files`. Ответ — JSON с `success: true` и непустой строкой `response`; `message` и `request` не используются как анализ. `success: false` при HTTP 200, неверный envelope или пустой текст дают `INVALID_LLM_RESPONSE` (HTTP 502). Ошибки HTTP/сети сохраняют прежнюю обработку. Подробнее — ниже.
+
+### LLM connector configuration and payload
+
+```dotenv
+LLM_URL=https://requesttoapihost/{org}/{catalog}/{connector_id}
+LLM_ORG=connector-organization
+LLM_CATALOG=connector-catalog
+LLM_CONNECTOR_ID=connector-id
+LLM_API_KEY=<store-in-local-env-or-Secret>
+```
+
+Все URL selectors задаются серверной конфигурацией и не берутся из транзакции или HTTP request body. При template все три переменные обязательны, значения кодируются как отдельные path segments; host не может быть template. Для custom routing/локального теста допустим уже полный `LLM_URL` без placeholders. Обновите существующие `.env`/ConfigMap при переходе: старый Chat Completions endpoint больше не поддерживает новый wire contract. `LLM_MODEL` больше не обязателен и игнорируется; модель, temperature, JSON-output mode и token limits настраиваются на коннекторе.
+
+```json
+{
+  "text": "Existing analysis instructions + byte-limit and attachment instructions",
+  "files": [
+    {"mimeType": "text/plain", "data": "<base64 of UTF-8 JSON logs context>"},
+    {"mimeType": "text/plain", "data": "<base64 of UTF-8 JSON API specification>"}
+  ]
+}
+```
+
+Первый файл содержит `logs`, `validationFindings` и `sanitization`; второй — прежнюю безопасную проекцию Swagger/OpenAPI `spec`, без изменения структуры или spec pointers. Используется **существующая Pattern-Aware Sanitization до base64**, исходные логи/specs не отправляются. Base64 не является шифрованием или маскированием. Сохраняются исходный контекстный лимит 160 KB до кодирования и UTF-8 лимит 2 MiB для `response` после JSON decoding; base64 увеличивает размер исходящего payload примерно на треть. Prompt и исходящие request bodies, включая base64, не логируются. Redirects запрещены, в том числе для защиты Bearer token; `curl --location` не переносится в серверную реализацию.
+
+Пример ответа коннектора:
+
+```json
+{"success":true,"message":"Ok Success","request":{"connectorId":"example","connectorName":"analysis"},"response":"### Analysis\nExplanation of the error..."}
+```
+
+Транспорт читает `response` без trim/JSON parsing её содержимого; analyzer применяет к **всему Markdown**, включая curl/response code blocks, существующую request-local защиту исходных значений и credentials. В HTTP JSON результат находится в `analysis`; остальные metadata fields сохранены. Совпадения с исключёнными полями (в том числе пути/значения) могут маскироваться в примерах. При нехватке разрешённых данных пример остаётся шаблоном с явными ограничениями. Лимит размера проверяется до логирования generated response и после защиты результата; рост текста при маскировании также ограничен. Пустой или whitespace-only `response` — ошибка 502. Gateway должен быть настроен на Markdown output; сервер больше не запрашивает JSON diagnosis.
 
 Внешние запросы используют таймаут (20 секунд по умолчанию), TLS-проверку и запрет redirect. APIC/auth сохраняют предел ответа 1 MiB; отдельные LLM byte limits описаны в WP3.1 выше. Контекст LLM ограничен 160 KB; это предел байтов, а не гарантия соответствия token limit любой модели. Конкурентных анализов по умолчанию 4. Скрипты запуска Node используют `--use-env-proxy` для HTTP_PROXY/HTTPS_PROXY; сохраните корпоративные CA через `NODE_EXTRA_CA_CERTS` и добавьте loopback в NO_PROXY при использовании proxy.
 
@@ -167,9 +188,9 @@ Draft document URL и mapping `org_name` / `api_ref` / `api_name` + `api_version
 
 ## WP1: policy-based sanitization и локальная диагностика HTTP 400
 
-`src/sanitization/context-builder.ts` заменяет прежнюю отправку отредактированных логов целиком. Провайдеры и REST `POST /api/analyze` сохраняются. Findings добавляются **во внутренний LLM-контекст**, а не в публичную схему ответа. Сохраняются структура source counts, evidence IDs (`apic:1`), JSON pointers, сетевые таймауты, лимит concurrency и проверка ответа LLM. Существование evidence pointer проверяется локально в оригинальной спецификации: скрытие schema contents не делает исходный pointer невалидным. Оригинальный документ при этом не отправляется LLM.
+`src/sanitization/context-builder.ts` заменяет прежнюю отправку отредактированных логов целиком. Провайдеры и REST `POST /api/analyze` сохраняются. Findings добавляются **во внутренний LLM-контекст**, а не в публичную схему ответа. Сохраняются source counts, log IDs (`apic:1`), JSON pointers в findings, сетевые таймауты и concurrency. Проверяются envelope/размер ответа; свободный Markdown не имеет машинно проверяемого массива evidence. Оригинальный документ при этом не отправляется LLM.
 
-Порядок обработки: получить источники → проверить оригинальные значения в памяти → выбрать разрешённые поля → сформировать безопасные shape/validation findings → отправить безопасный контекст LLM → проверить контракт и evidence ответа → удалить совпадения с защищёнными значениями из текстов диагноза. Оригиналы не заменяются масками до локальной валидации. Request-local таблицы защиты используются только в памяти и очищаются в `finally`; соответствия не записываются в файлы, логи или внешние хранилища. Отдельное WP3.1 response logging использует независимый masker и настройки, описанные выше; исходные LLM request bodies не записываются.
+Порядок обработки: получить источники → проверить оригинальные значения в памяти → выбрать разрешённые поля → сформировать безопасные shape/validation findings → отправить безопасный контекст LLM в двух base64-файлах → проверить envelope и размер ответа → удалить совпадения с защищёнными значениями из всего Markdown. Оригиналы не заменяются масками до локальной валидации. Request-local таблицы защиты используются только в памяти и очищаются в `finally`; соответствия не записываются в файлы, логи или внешние хранилища. Отдельное WP3.1 response logging использует независимый masker и настройки, описанные выше; исходные LLM request bodies не записываются.
 
 ### Политика и загрузка
 

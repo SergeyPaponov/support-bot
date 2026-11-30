@@ -17,7 +17,7 @@ export const config = readConfig({
 export const input = { transactionId: sensitive[4]!, apiId: sensitive[5]!, from: '2026-11-01T09:00:00Z', to: '2026-11-01T10:00:00Z' };
 export const httpInput = { transaction_id: input.transactionId };
 export const headers = { authorization: `Bearer ${config.SERVER_API_KEY}`, 'content-type': 'application/json' };
-export const diagnosis = { summary: 'Gateway rejected invalid data', probableCause: 'Invalid input', confidence: 'low', evidence: [], nextSteps: [], missingInformation: [] };
+export const analysis = '### Analysis\nGateway rejected invalid data. The probable cause is invalid input; evidence is limited.\n';
 export function captureLogs() {
   const out: string[] = [], err: string[] = [];
   const logger = createLogger({ config: { LOG_DESTINATION: 'stdout' }, knownSecrets: sensitive,
@@ -39,7 +39,7 @@ export function mockAnalyzer(options: { fail?: boolean } = {}) {
       status: 400, customerId: sensitive[6], payload: sensitive[7],
     } }] });
     if (path.startsWith('/spec/')) return Response.json({ openapi: '3.0.3', info: { title: sensitive[8], version: '1.0', 'x-ibm-name': input.apiId }, paths: {} });
-    if (path === '/llm') return Response.json({ choices: [{ message: { content: JSON.stringify(diagnosis) } }] });
+    if (path === '/llm') return Response.json({ success: true, response: analysis });
     throw new Error('Unexpected mock route');
   };
   return { analyzer: new Analyzer(config, mockApicAuthentication(fetcher, sensitive[2])), calls: () => calls };

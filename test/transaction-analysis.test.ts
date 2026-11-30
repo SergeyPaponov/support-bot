@@ -7,6 +7,7 @@ import { readConfig } from '../src/config.js';
 import type { Fetch } from '../src/http.js';
 import { captureLogs } from './operational-fixtures.js';
 import { apicAuthConfig, mockApicAuthentication } from './apic-fixtures.js';
+import { decodeConnectorContext } from './llm-fixtures.js';
 
 const transactionId = 'abc-123-xyz';
 const now = new Date('2026-11-19T12:34:56.789Z');
@@ -15,8 +16,7 @@ const event = {
   api_ref: 'maserviceapi:1.0.0', api_name: 'maserviceapi', catalog_id: 'j5884j4i98jj', catalog_name: 'internal', org_id: 'bghs73773gsd', org_name: 'dev',
 };
 const spec = { openapi: '3.0.3', info: { version: '1.0.0', 'x-ibm-name': 'maserviceapi' }, paths: { '/payments': { post: {} } } };
-const diagnosis = { summary: 'Gateway rejected the request', probableCause: 'Invalid input', confidence: 'high',
-  evidence: [{ logId: 'apic:1', specPointer: '/paths/~1payments/post', explanation: 'Gateway validation failed' }], nextSteps: ['Check required fields'], missingInformation: [] };
+const analysis = '### Analysis\nGateway rejected the request due to invalid input (apic:1). Check required fields.\n';
 type Options = {
   events?: Record<string, unknown>[]; analyticsStatus?: number; analyticsBody?: unknown; timeout?: boolean;
   analyticsPageSize?: number; apiPages?: { total_results: number; results: unknown[] }[];
@@ -50,7 +50,7 @@ function fixture(options: Options = {}) {
       return Response.json(options.apiBody ?? options.apiPages?.[apiPage++] ?? { total_results: 1, results: [{ id: 'published-api-id', name: 'maserviceapi', version: '1.0.0' }] });
     }
     assert.equal(parsed.hostname, 'llm.example', 'No unconfigured destination may be called');
-    return Response.json({ choices: [{ message: { content: JSON.stringify(diagnosis) } }] });
+    return Response.json({ success: true, response: analysis });
   };
   const logs = captureLogs();
   const analyzer = new Analyzer(config, mockApicAuthentication(fetcher, 'synthetic-apic-secret'), () => { clockCalls++; return options.clock ?? now; });
@@ -80,7 +80,7 @@ test('HTTP accepts only transaction_id; exact api_ref preserves org/catalog/vers
   assert.equal((f.calls[1]?.init?.headers as Record<string, string>).authorization, 'Bearer synthetic-apic-secret');
   assert.ok(!f.logs.text().includes(transactionId));
   assert.ok(f.logs.text().includes(event.api_ref) || f.logs.text().includes(encodeURIComponent(event.api_ref)));
-  const context = String(f.calls[2]?.init?.body);
+  const context = JSON.stringify(decodeConnectorContext(String(f.calls[2]?.init?.body)));
   for (const secret of [transactionId, event.api_ref, event.org_id, event.catalog_id, 'synthetic-apic-secret', f.config.LLM_API_KEY]) assert.ok(!context.includes(secret));
 });
 
@@ -110,8 +110,7 @@ test('one UTC timestamp supplies an exact 14-day window to every Analytics page;
     assert.equal(page.url.searchParams.get('limit'), '100');
   }
   assert.equal(pages[1]?.url.searchParams.get('offset'), '1');
-  const completion = JSON.parse(String(f.calls.at(-1)?.init?.body));
-  const context = JSON.parse(completion.messages.find((m: { role: string }) => m.role === 'user').content);
+  const context = decodeConnectorContext(String(f.calls.at(-1)?.init?.body));
   assert.deepEqual(context.logs.map((log: { id: string }) => log.id), ['apic:1', 'apic:2']);
 });
 

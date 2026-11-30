@@ -38,7 +38,8 @@ const env = {
   APIC_TOKEN_PASSWORD: 'wp-synthetic-password', APIC_TOKEN_REALM: 'provider/wp-synthetic-idp',
   APIC_TOKEN_CLIENT_ID: 'wp-synthetic-client', APIC_TOKEN_CLIENT_SECRET: 'wp-synthetic-client-secret',
   NODE_EXTRA_CA_CERTS: '/etc/support-bot/mock-auth/cert.pem',
-  LLM_URL: 'http://127.0.0.1:3999/llm', LLM_API_KEY: 'wp2-synthetic-llm-token', LLM_MODEL: 'mock-model',
+  LLM_URL: 'http://127.0.0.1:3999/{org}/{catalog}/{connector_id}',
+  LLM_ORG: 'connector-org', LLM_CATALOG: 'connector-catalog', LLM_CONNECTOR_ID: 'synthetic-connector', LLM_API_KEY: 'wp2-synthetic-llm-token',
   NO_PROXY: '127.0.0.1,localhost,::1',
   LOG_DESTINATION: 'both', LOG_DIR: '/var/log/support-bot',
 };
@@ -77,6 +78,11 @@ assert.equal(policy.freeText, external ? 'exclude' : 'classify');
 
 const input = {transaction_id:'tx-wp2'};
 const raw = 'AB-12#C';
+const fence = String.fromCharCode(96).repeat(3);
+const markdown = ['### Analysis','The request violates the local pattern constraint (apic:1).',
+  '### Corrected request',fence+'bash','curl --request POST "<API_BASE_URL><API_PATH>" --data \'{"accountNumber":"<REQUIRED_VALUE>"}\'',fence,
+  'Required values must be verified against the specification; this is a template.',
+  '### Expected response (illustrative)',fence+'http','HTTP/1.1 200 OK',fence,''].join('\n');
 const schema = {openapi:'3.0.3',info:{version:'1.0.0','x-ibm-name':'api-wp2'},paths:{'/payments':{post:{requestBody:{content:{'application/json':{schema:{type:'object',properties:{accountNumber:{type:'string',pattern:'^[A-Z]{2}-[0-9]{2}[A-Z]$'}}}}}}}}}};
 let completions = 0, authCalls = 0, documentCalls = 0;
 const dynamicToken = 'wp-synthetic-dynamic-access-token';
@@ -107,21 +113,27 @@ const upstream = createServer(async (req, res) => {
       documentCalls++;
       return res.end(JSON.stringify(schema));
     }
-    assert.equal(req.url, '/llm');
+    assert.equal(req.url, '/connector-org/connector-catalog/synthetic-connector');
+    assert.equal(req.method, 'POST');
+    assert.equal(req.headers.authorization, 'Bearer '+process.env.LLM_API_KEY);
+    assert.equal(req.headers['content-type'], 'application/json');
     const body = JSON.parse(text);
-    const context = JSON.parse(body.messages.find(m=>m.role==='user').content);
-    assert.equal(text.includes(raw),false);
-    for(const secret of [dynamicToken,process.env.APIC_TOKEN_PASSWORD,process.env.APIC_TOKEN_CLIENT_SECRET]) assert.equal(text.includes(secret),false);
+    assert.ok(body.text.includes('Return Markdown text'));
+    assert.ok(body.text.includes('400-499'));
+    assert.deepEqual(Object.keys(body).sort(),['files','text']);
+    assert.equal(body.files.length,2);
+    for(const file of body.files)assert.equal(file.mimeType,'text/plain');
+    const context = {...JSON.parse(Buffer.from(body.files[0].data,'base64').toString('utf8')),
+      spec:JSON.parse(Buffer.from(body.files[1].data,'base64').toString('utf8'))};
+    const decoded = JSON.stringify(context);
+    assert.equal(decoded.includes(raw),false);
+    for(const secret of [dynamicToken,process.env.APIC_TOKEN_PASSWORD,process.env.APIC_TOKEN_CLIENT_SECRET,process.env.LLM_API_KEY]) assert.equal(decoded.includes(secret),false);
     const finding = context.validationFindings.find(f=>f.constraint==='pattern');
     assert.equal(finding.result,'fail');
     assert.equal(finding.logId,'apic:1');
     assert.equal(finding.observed.shape,external?'UU-DD#U':undefined);
     completions++;
-    return res.end(JSON.stringify({choices:[{message:{content:JSON.stringify({
-      summary:'Invalid account format',probableCause:'Original request violates the local pattern constraint',confidence:'high',
-      evidence:[{logId:'apic:1',specPointer:finding.specPointer,explanation:'Local pattern validation failed'}],
-      nextSteps:['Correct the request format'],missingInformation:[]
-    })}}]}));
+    return res.end(JSON.stringify({success:true,message:'Ok Success',request:{connectorId:'synthetic-connector',connectorName:'mock'},response:markdown}));
   } catch (error) { res.statusCode=500;res.end(JSON.stringify({error:'mock assertion failed'}));console.error(error); }
 });
 upstream.listen(3999,'127.0.0.1'); await once(upstream,'listening');
@@ -139,6 +151,8 @@ try {
   assert.equal(response.status,200);
   const result=await response.json();
   assert.equal(result.transactionId,input.transaction_id);
+  assert.equal(result.analysis,markdown);
+  assert.equal('diagnosis' in result,false);
   assert.equal(completions,1);
   assert.equal(documentCalls,1,'one exact draft document request without catalog discovery');
   assert.equal(authCalls,1,'Analytics and Management must reuse one cached token');

@@ -10,6 +10,7 @@ import { Analyzer } from '../src/analyzer.js';
 import { readConfig } from '../src/config.js';
 import type { Diagnosis } from '../src/contracts.js';
 import { apicAuthConfig, mockApicAuthentication } from './apic-fixtures.js';
+import { decodeConnectorContext } from './llm-fixtures.js';
 
 const input = { transactionId: 'tx-synthetic', apiId: 'synthetic-api', from: '2026-11-01T09:00:00Z', to: '2026-11-01T10:00:00Z' };
 const secret = 'synthetic-credential-must-stay-local';
@@ -269,31 +270,41 @@ test('terminal exclude rules and freeText exclude suppress the entire selected s
   finally{b.dispose();}
 });
 
-test('Analyzer sends only sanitized context and protects all diagnosis text while preserving contracts', async () => {
+test('Analyzer sends only sanitized files and protects Markdown prose, curl and expected response examples', async () => {
   const dir=mkdtempSync(join(tmpdir(),'support-policy-'));
   const file=join(dir,'policy.json');writeFileSync(file,JSON.stringify(policy(true)));
   const config=readConfig({SERVER_API_KEY:'synthetic-server-key-at-least-24',APIC_PLATFORM_URL:'https://analytics.example',APIC_ANALYTICS_SERVICE:'analytics',APIC_ORG:'org',APIC_CATALOG:'cat',APIC_SPEC_URL_TEMPLATE:'https://spec.example/{apiId}',...apicAuthConfig,LLM_URL:'https://llm.example/chat',LLM_API_KEY:secret,LLM_MODEL:'test',DATA_POLICY_FILE:file});
   const originals=['AB-12#C','synthetic-customer-payload','synthetic-password','synthetic-enum-allowed','spec-private-description'];
   let outbound='';
   const schema={...spec({code:{type:'string',pattern:'^[A-Z]{2}-[0-9]{2}[A-Z]$',enum:['synthetic-enum-allowed']} }),description:'spec-private-description'};
-  const diagnosis={summary:originals.join(' '),probableCause:originals.join(' '),confidence:'high',evidence:[{logId:'apic:1',specPointer:'/paths/~1payments/post/requestBody/content/application~1json/schema/properties/code/pattern',explanation:originals.join(' ')}],nextSteps:[originals.join(' ')],missingInformation:[originals.join(' ')]};
+  const markdown=['### Analysis',originals.join(' '),'', '### Corrected request','```bash',
+    `curl --request POST "<API_BASE_URL>/payments" --header "Authorization: Bearer ${secret}" --data '${JSON.stringify({code:originals[0],customerData:originals[1]})}'`,
+    '```','','### Expected response (illustrative)','```json',JSON.stringify({message:originals.join(' ')}),'```',''].join('\n');
   try {
     const analyzer=new Analyzer(config,mockApicAuthentication(async(url,init)=>{
       const host=new URL(String(url)).hostname;
       if(host==='analytics.example')return new Response(JSON.stringify({total:1,events:[{id:'event-1',global_transaction_id:input.transactionId,datetime:'2026-11-01T09:30:00Z',...data({code:originals[0],password:originals[2],customerData:originals[1]})}]}));
       if(host==='spec.example')return new Response(JSON.stringify(schema));
-      outbound=String(init?.body);
-      return new Response(JSON.stringify({choices:[{message:{content:JSON.stringify(diagnosis)}}]}));
+      outbound=JSON.stringify(decodeConnectorContext(String(init?.body)));
+      return new Response(JSON.stringify({success:true,response:markdown}));
     }));
     const result=await analyzer.analyze(input);
-    assert.deepEqual(Object.keys(result).sort(),['apiId','diagnosis','sources','transactionId','warnings']);
-    assert.equal(result.diagnosis.evidence[0]?.logId,'apic:1');
-    assert.equal(result.diagnosis.evidence[0]?.specPointer,diagnosis.evidence[0]?.specPointer);
+    assert.deepEqual(Object.keys(result).sort(),['analysis','apiId','sources','transactionId','warnings']);
+    for(const syntax of ['### Analysis','```bash','curl --request POST','<API_BASE_URL>','```json','Expected response (illustrative)'])assert.ok(result.analysis.includes(syntax), syntax);
+    assert.ok(!result.analysis.includes('/payments'), 'Values excluded from logs stay protected even in curl paths');
     assert.ok(outbound.includes('validationFindings'));
     assert.ok(outbound.includes('UU-DD#U'));
     for(const raw of [...originals,secret,input.transactionId,input.apiId])assert.ok(!outbound.includes(raw), 'Original must not appear in LLM body');
-    for(const raw of [...originals,secret])assert.ok(!JSON.stringify(result.diagnosis).includes(raw),'Original must not appear in diagnosis');
+    for(const raw of [...originals,secret])assert.ok(!result.analysis.includes(raw),'Original must not appear anywhere in Markdown');
     writeFileSync(file,'{"version":2}');
     assert.throws(()=>new Analyzer(config),/Invalid or unreadable sanitization policy/);
   } finally {rmSync(dir,{recursive:true,force:true});}
+});
+
+test('Markdown protection is bounded when redaction expands repeated protected values', async () => {
+  const b = await build({}, spec(), policy(), { customerData: '0' });
+  try {
+    assert.throws(() => b.protectText('0'.repeat(10), 20), { code: 'LLM_RESPONSE_TOO_LARGE', status: 502 });
+    assert.equal(b.protectText('### Analysis\nSafe text\n', 100), '### Analysis\nSafe text\n');
+  } finally { b.dispose(); }
 });

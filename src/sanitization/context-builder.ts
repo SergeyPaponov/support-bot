@@ -193,13 +193,19 @@ export async function buildDiagnosticContext(input: AnalysisInput, logs: LogEntr
     const safeSpec = projectSpec(spec);
     const context = { logs: safeLogs, spec: safeSpec, validationFindings: findings,
       sanitization: { policyVersion: policy.version, shapeIsNotValidationEquivalent: true, validationScope: 'individual supported constraints only; not whole-request validity' } };
+    function protectText(text: string, maximumBytes?: number): string {
+      const protectedText = redactText(scope.scrub(text, maximumBytes), secrets);
+      if (maximumBytes !== undefined && Buffer.byteLength(protectedText, 'utf8') > maximumBytes)
+        throw new ServiceError('LLM_RESPONSE_TOO_LARGE', 'Protected analysis exceeds the configured byte limit');
+      return protectedText;
+    }
     function protectDiagnosis(diagnosis: Diagnosis): Diagnosis {
-      const scrub = (text: string) => redactText(scope.scrub(text), secrets);
+      const scrub = (text: string) => protectText(text);
       // Preserve protocol metadata. A pointer containing a credential must be withheld, not rewritten.
       return { ...diagnosis, summary: scrub(diagnosis.summary), probableCause: scrub(diagnosis.probableCause),
         evidence: diagnosis.evidence.map(e => ({ ...e, explanation: scrub(e.explanation), specPointer: e.specPointer !== null && redactText(e.specPointer,secrets) !== e.specPointer ? null : e.specPointer })),
         nextSteps: diagnosis.nextSteps.map(scrub), missingInformation: diagnosis.missingInformation.map(scrub) };
     }
-    return { context, safeSpec, protectDiagnosis, dispose: () => scope.clear() };
+    return { context, safeSpec, protectDiagnosis, protectText, dispose: () => scope.clear() };
   } catch (error) { scope.clear(); throw error; }
 }

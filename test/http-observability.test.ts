@@ -179,7 +179,7 @@ test('parallel HTTP analyses have isolated generated IDs, shared per-request tra
     } }] });
     if (u.pathname.startsWith('/spec/')) return Response.json({ openapi: '3.0.3', info: { version: '1.0', 'x-ibm-name': 'sample' }, paths: {} });
     assert.equal(u.pathname, '/llm'); arrivals++; if (arrivals === 2) bothLlm.resolve(); await release.promise;
-    return Response.json({ choices: [{ message: { content: JSON.stringify({ summary: 'No evidence', probableCause: 'Insufficient information', confidence: 'low', evidence: [], nextSteps: [], missingInformation: [] }) } }] });
+    return Response.json({ success: true, response: '### Analysis\nNo evidence. Insufficient information.' });
   };
   const app = await serve(f.logger, new Analyzer(config, mockApicAuthentication(fetcher)));
   try {
@@ -214,7 +214,7 @@ test('client disconnects emit HTTP_REQUEST_ABORTED without misreporting HTTP 200
   const lifecycle = new Lifecycle(); lifecycle.markReady();
   const analyzer = { async analyzeTransaction(input: { transaction_id: string }) {
     entered.resolve(); await release.promise;
-    return { transactionId: input.transaction_id, apiId: 'sample:1.0', diagnosis: { summary: 'ok', probableCause: 'ok', confidence: 'low' as const, evidence: [], nextSteps: [], missingInformation: [] }, sources: { splunk: 0, apiConnect: 1, specification: 'API Connect' }, warnings: [] };
+    return { transactionId: input.transaction_id, apiId: 'sample:1.0', analysis: '### Analysis\nok', sources: { splunk: 0, apiConnect: 1, specification: 'API Connect' }, warnings: [] };
   } };
   const app = await serve(logger, analyzer, lifecycle);
   try {

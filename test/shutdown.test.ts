@@ -5,7 +5,7 @@ import { createServer, type Server } from 'node:http';
 import { spawn } from 'node:child_process';
 import { Lifecycle } from '../src/lifecycle.js';
 import { installShutdown } from '../src/shutdown.js';
-import { config, input, httpInput, headers, diagnosis, sensitive, captureLogs } from './operational-fixtures.js';
+import { config, input, httpInput, headers, analysis, sensitive, captureLogs } from './operational-fixtures.js';
 
 function deferred<T = void>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -96,7 +96,7 @@ test('production runtime: REST in-flight analysis completes after real SIGTERM w
     if (req.url?.startsWith('/spec/')) { res.end(JSON.stringify({ openapi: '3.0.3', info: { version: '1.0', 'x-ibm-name': 'payments' }, paths: {} })); return; }
     if (req.url === '/llm') {
       llmStarted.resolve(); await releaseLlm.promise;
-      res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(diagnosis) } }] })); return;
+      res.end(JSON.stringify({ success: true, response: analysis })); return;
     }
     res.statusCode = 404; res.end();
   });

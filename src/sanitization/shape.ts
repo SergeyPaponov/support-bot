@@ -1,5 +1,6 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { minimalShape, type ShapeOptions } from './policy.js';
+import { ServiceError } from '../contracts.js';
 
 export function valueType(value: unknown): string {
   return value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
@@ -40,8 +41,16 @@ export class ProtectionScope {
     if (!this.refs.has(digest)) this.refs.set(digest, `value-${randomBytes(8).toString('hex')}`);
     return this.refs.get(digest)!;
   }
-  scrub(text: string): string {
-    for (const value of [...this.originals].sort((a,b) => b.length - a.length)) text = text.split(value).join('[PROTECTED]');
+  scrub(text: string, maximumBytes?: number): string {
+    const checkSize = () => {
+      if (maximumBytes !== undefined && Buffer.byteLength(text, 'utf8') > maximumBytes)
+        throw new ServiceError('LLM_RESPONSE_TOO_LARGE', 'Protected analysis exceeds the configured byte limit');
+    };
+    checkSize();
+    for (const value of [...this.originals].sort((a,b) => b.length - a.length)) {
+      text = text.split(value).join('[PROTECTED]');
+      checkSize();
+    }
     return text;
   }
   clear() { this.originals.clear(); this.refs.clear(); this.salt.fill(0); }

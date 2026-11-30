@@ -1,6 +1,6 @@
 # WP2: OpenShift deployment
 
-Манифесты и Containerfile подготовлены на основе WP1 (`dff23c3`). Бизнес-логика, providers, sanitization и REST contracts сохранены; в текущей ветке MCP server и transport удалены. Команды ниже предназначены для ручного выполнения оператором; никакого автоматического deploy/merge нет.
+Манифесты и Containerfile подготовлены на основе WP1 (`dff23c3`). В текущей ветке MCP server и transport удалены, Analytics поиск использует transaction-only contract и draft API document endpoint. LLM connector принимает два base64-файла и возвращает Markdown; sanitization и авторизация сохранены. Изменение публичного поля `diagnosis` на `analysis` описано ниже. Команды ниже предназначены для ручного выполнения оператором; никакого автоматического deploy/merge нет.
 
 ## Сборка production-образа
 
@@ -67,7 +67,7 @@ Resource HTTP 401 допускает один условный refresh/retry; 40
 
 ## Transaction-ID-only HTTP workflow
 
-`POST /api/analyze` принимает только `{"transaction_id":"abc-123-xyz"}`. Время и API ID клиент не задаёт: сервер рассчитывает единое UTC окно последних 14 суток, читает все подходящие Analytics events и определяет API по `api_ref` (`name:version`), либо по паре `api_name` + `api_version`. Успешная схема ответа не меняется. `APIC_TRANSACTION_FIELD` остаётся серверной настройкой: `global_transaction_id` по умолчанию, `transaction_id` для gateway-local ID.
+`POST /api/analyze` принимает только `{"transaction_id":"abc-123-xyz"}`. Время и API ID клиент не задаёт: сервер рассчитывает единое UTC окно последних 14 суток, читает все подходящие Analytics events и определяет API по `api_ref` (`name:version`), либо по паре `api_name` + `api_version`. Успешный ответ содержит Markdown в `analysis`; остальные metadata fields сохранены. `APIC_TRANSACTION_FIELD` остаётся серверной настройкой: `global_transaction_id` по умолчанию, `transaction_id` для gateway-local ID.
 
 Укажите реальные `APIC_ORG`/`APIC_CATALOG` (имя либо ID той же области, которую возвращает Analytics). В существующей runtime-конфигурации замените `APIC_SPEC_URL_TEMPLATE` на `https://platform.example/api/orgs/{org}/drafts/draft-apis/{draft-api-name}/{draft-api-version}/document` с вашим hostname. `{org}` обязательно берётся из `org_name` транзакции, имя и версия — из `api_ref.split(':')`. Настроенный scope сверяется с transaction metadata; организация из конфигурации не подставляется вместо отсутствующего `org_name`. Несовпадение или конфликт metadata приводит к структурированной ошибке.
 
@@ -77,13 +77,23 @@ Resource HTTP 401 допускает один условный refresh/retry; 40
 
 Успешный пустой Analytics search даёт `404 TRANSACTION_NOT_FOUND`; ошибки связи/auth/schema источников — upstream errors. Сохраняются 200-event/20-page Analytics limits, timeout и concurrency. Более длинное окно не гарантирует, что любой поиск уложится в 90-секундный shutdown budget; лимит остаётся best effort. Для интеграционной проверки используйте известную транзакцию в последние 14 суток, не передавайте timestamps/API ID в body. Raw transaction ID и untrusted error messages в логах отсутствуют; используйте серверный `X-Request-Id` и process-local `transactionRef`.
 
+## LLM connector
+
+В ConfigMap задайте `LLM_URL=https://requesttoapihost/{org}/{catalog}/{connector_id}`, `LLM_ORG`, `LLM_CATALOG`, `LLM_CONNECTOR_ID`; Bearer token остаётся в существующем Secret `LLM_API_KEY`. Эти selectors независимы от `APIC_ORG`/`APIC_CATALOG` и transaction metadata. Для полного URL без placeholders дополнительные selectors необязательны. Используйте HTTPS с доверенным CA; redirects запрещены.
+
+Новый wire contract — `POST {text, files:[{mimeType:"text/plain",data:"<base64>"},{mimeType:"text/plain",data:"<base64>"}]}`. Первый файл — sanitized logs + validation findings + sanitization metadata, второй — безопасная проекция спецификации. Policy применяется до base64, исходящие тела не логируются. Ответ должен содержать `success: true` и непустую строку Markdown в `response`. `success: false` при HTTP 200 — ошибка, не успешный анализ.
+
+Публичный `/api/analyze` теперь возвращает `analysis` (Markdown string) вместо `diagnosis`; обновите клиентов. Metadata `transactionId`, `apiId`, `sources`, `warnings` и transaction-only input сохранены. Для application errors 4xx prompt запрашивает объяснение, пример исправленного curl-запроса и ожидаемого ответа, с placeholders и оговорками при недостаточной спецификации. Полный Markdown проходит защиту исходных значений/credentials и byte limit, включая code blocks. Свободный текст больше не имеет JSON diagnosis/evidence-pointer validation; ссылки и корректность curl модельные, сервер curl не выполняет. Из-за sanitization часть данных/путей может быть скрыта, поэтому пример может оставаться шаблоном.
+
+Обновите старый Chat Completions URL в существующем ConfigMap. `LLM_MODEL`, `temperature`, `response_format` и `max_tokens` больше не передаются: generation settings, включая прежний лимит 2500 tokens, настройте на коннекторе. Runtime сохраняет 160 KB context budget до base64, `LLM_MAX_RESPONSE_BYTES` (2 MiB UTF-8) и прежний upstream timeout. Base64 увеличивает размер request примерно на треть; проверьте body limit вашего gateway/connector. Контракт и примеры: [README](../../README.md#llm-connector-configuration-and-payload).
+
 ## Манифесты и ресурсы
 
 | Файл | Назначение |
 | --- | --- |
 | `deployment.yaml` | 1 replica, port 3000, restricted security context, probes и env references |
 | `service.yaml` | ClusterIP, port/target port 3000; public Route отсутствует |
-| `configmap.yaml` | Несекретная runtime конфигурация; URL/model/org/catalog placeholders нужно заменить |
+| `configmap.yaml` | Несекретная runtime конфигурация; URL/org/catalog/connector placeholders нужно заменить |
 | `secret.example.yaml` | Только пример с пустыми credentials; не включён в Kustomize base |
 | `kustomization.yaml` | Base из ConfigMap, Service и Deployment |
 | `policy-mount.patch.yaml` | Optional approved policy ConfigMap mount и `DATA_POLICY_FILE` |

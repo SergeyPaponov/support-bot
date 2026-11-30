@@ -21,6 +21,17 @@ const specEndpoint = endpoint.refine(value => {
   return placeholders.every(field => draftSpecFields.includes(field)) &&
     !/[{}]/.test(url.origin) && !/[{}]/.test(url.search);
 }, 'Use {org}, {draft-api-name}, {draft-api-version} in the draft document path, or {apiId} for a legacy document template');
+const connectorFields = { org: 'LLM_ORG', catalog: 'LLM_CATALOG', connector_id: 'LLM_CONNECTOR_ID' } as const;
+const connectorEndpoint = endpoint.refine(value => {
+  if (/[{}]/.test(value.replace(/\{[^{}]+\}/g, ''))) return false;
+  const placeholders = [...value.matchAll(/\{([^{}]+)\}/g)].map(match => match[1]!);
+  if (!placeholders.length) return true;
+  const url = new URL(value);
+  return Object.keys(connectorFields).every(key => placeholders.includes(key)) &&
+    placeholders.every(key => Object.hasOwn(connectorFields, key)) &&
+    !/[{}]/.test(url.origin) && !/[{}]/.test(url.search);
+}, 'Use {org}, {catalog}, {connector_id} only in the connector URL path, or a fully configured URL');
+const connectorId = z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,199}$/).optional();
 const configSchema = z.object({
   HOST: z.string().default('127.0.0.1'),
   PORT: z.coerce.number().int().min(0).max(65535).default(3000),
@@ -46,14 +57,22 @@ const configSchema = z.object({
   APIC_TOKEN_CLIENT_SECRET: credential,
   APIC_TOKEN_TTL_SECONDS: tokenSeconds(1).default(28800),
   APIC_TOKEN_EXPIRY_BUFFER_SECONDS: tokenSeconds(0).default(300),
-  LLM_URL: endpoint,
+  LLM_URL: connectorEndpoint,
+  LLM_ORG: connectorId,
+  LLM_CATALOG: connectorId,
+  LLM_CONNECTOR_ID: connectorId,
   LLM_API_KEY: z.string().min(1),
-  LLM_MODEL: z.string().min(1),
   UPSTREAM_TIMEOUT_MS: z.coerce.number().int().min(100).max(120000).default(20000),
   MAX_CONCURRENT_ANALYSES: z.coerce.number().int().min(1).max(50).default(4),
   SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(1).max(2147483647).default(90000),
   DATA_POLICY_FILE: z.string().min(1).optional(),
-}).merge(loggingConfigSchema);
+}).merge(loggingConfigSchema).superRefine((config, ctx) => {
+  for (const [placeholder, key] of Object.entries(connectorFields)) {
+    if (config.LLM_URL.includes('{' + placeholder + '}') && !config[key]) {
+      ctx.addIssue({ code: 'custom', path: [key], message: 'Required by LLM_URL template' });
+    }
+  }
+});
 export type Config = z.infer<typeof configSchema>;
 const credentialKeys = ['SERVER_API_KEY', 'LLM_API_KEY', 'APIC_TOKEN_USERNAME', 'APIC_TOKEN_PASSWORD',
   'APIC_TOKEN_REALM', 'APIC_TOKEN_CLIENT_ID', 'APIC_TOKEN_CLIENT_SECRET'] as const;

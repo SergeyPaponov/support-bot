@@ -296,7 +296,7 @@ test('application startup and public probes do not acquire a token; APIC auth fa
   } finally { await new Promise<void>(resolve => app.close(() => resolve())); await logger.close(); }
 });
 
-test('every token used by an analysis is protected from the diagnosis, independently of body logging', async () => {
+test('every token used by an analysis is protected from Markdown, independently of body logging', async () => {
   let authCalls = 0, documents = 0;
   const fetcher: Fetch = async url => {
     if (String(url) === config.APIC_TOKEN_URL) return tokenResponse('private-dynamic-token-' + ++authCalls);
@@ -306,8 +306,7 @@ test('every token used by an analysis is protected from the diagnosis, independe
       if (++documents === 1) return Response.json({}, { status: 401 });
       return Response.json({ openapi: '3.0.3', info: { version: '1.0' }, paths: {} });
     }
-    return Response.json({ choices: [{ message: { content: JSON.stringify({ summary: 'private-dynamic-token-1 private-dynamic-token-2',
-      probableCause: 'Not established', confidence: 'low', evidence: [], nextSteps: [], missingInformation: [] }) } }] });
+    return Response.json({ success: true, response: '### Analysis\nprivate-dynamic-token-1 private-dynamic-token-2\nThe cause is not established.' });
   };
   const analyzer = new Analyzer({ ...config, LOG_HTTP_BODY: 'none' }, fetcher, () => new Date(input.to));
   const result = await analyzer.analyzeTransaction(httpInput);

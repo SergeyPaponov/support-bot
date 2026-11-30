@@ -17,8 +17,7 @@ const event = { global_transaction_id: transactionId, datetime: now.toISOString(
   api_ref: 'maserviceapi:1.0.0', api_name: 'maserviceapi',
   org_id: 'bghs73773gsd', org_name: 'dev', catalog_id: 'j5884j4i98jj', catalog_name: 'internal' };
 const document = { openapi: '3.0.3', info: { version: '1.0.0', 'x-ibm-name': 'maserviceapi' }, paths: {} };
-const diagnosis = { summary: 'Insufficient evidence', probableCause: 'Unknown', confidence: 'low',
-  evidence: [], nextSteps: [], missingInformation: [] };
+const analysis = '### Analysis\nInsufficient evidence. The cause is unknown.\n';
 const env = { LOG_DESTINATION: 'stdout', SERVER_API_KEY: 'synthetic-server-key-at-least-24',
   ...apicAuthConfig, APIC_PLATFORM_URL: 'https://analytics.example', APIC_ANALYTICS_SERVICE: 'analytics',
   APIC_ORG: event.org_id, APIC_CATALOG: event.catalog_id, APIC_SPEC_URL_TEMPLATE: template,
@@ -44,7 +43,7 @@ function fixture(options: Options = {}) {
       return Response.json(options.document ?? document, { status: options.status ?? 200 });
     }
     assert.equal(parsed.hostname, 'llm.example', 'No unconfigured upstream may be contacted');
-    return Response.json({ choices: [{ message: { content: JSON.stringify(diagnosis) } }] });
+    return Response.json({ success: true, response: analysis });
   };
   const fetcher = mockApicAuthentication(resourceFetch, 'synthetic-apic-token', () => authCalls++);
   const providers = new Providers(config, fetcher);
@@ -156,7 +155,7 @@ test('HTTP draft workflow preserves transaction-only contract, 14-day scope, out
       const response = await post({ transaction_id: transactionId });
       if (events.length) {
         assert.equal(response.status, 200);
-        assert.deepEqual(await response.json(), { transactionId, apiId: event.api_ref, diagnosis,
+        assert.deepEqual(await response.json(), { transactionId, apiId: event.api_ref, analysis,
           sources: { splunk: 0, apiConnect: 1, specification: 'API Connect' }, warnings: [] });
         assert.deepEqual(f.calls.map(c => c.url.hostname), ['analytics.example', 'management.example', 'llm.example']);
       } else {
