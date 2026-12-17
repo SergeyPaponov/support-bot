@@ -1,4 +1,4 @@
-import { splunkIndex } from './splunk-search.js';
+import { splunkIndex, byteLimit, eventLimit } from './splunk-search.js';
 import { z } from 'zod';
 import { loggingConfigSchema } from './observability/config.js';
 
@@ -41,6 +41,8 @@ export const splunkSettings = z.object({
   SPLUNK_TOKEN: z.string().regex(/^[A-Za-z0-9._~+\/-]+=*$/),
   SPLUNK_INDEX_APIC: splunkIndex,
   SPLUNK_INDEX_ACE: splunkIndex,
+  SPLUNK_MAX_RESPONSE_BYTES: z.preprocess(v => typeof v === 'string' ? Number(v) : v, byteLimit),
+  SPLUNK_MAX_EVENTS: z.preprocess(v => typeof v === 'string' ? Number(v) : v, eventLimit),
   SPLUNK_ET: splunkTime.default('-14d'),
   SPLUNK_LT: splunkTime.default('now'),
 });

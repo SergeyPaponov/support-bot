@@ -2,7 +2,7 @@ import { parseApiReference } from '../api-identity.js';
 import { ServiceError } from '../contracts.js';
 import { getLogger } from '../observability/context.js';
 import { eventLimit, type SplunkSearchMode } from '../splunk-search.js';
-import type { SplunkRow } from '../splunk.js';
+import type { SplunkResults } from '../splunk.js';
 import { EvidenceStore } from './evidence.js';
 import { normalizeEvent, type Mapping, type TransactionEvent, type Warning } from './event.js';
 import { single, values } from './fields.js';
@@ -28,10 +28,11 @@ function chronological(a: TransactionEvent, b: TransactionEvent) {
 }
 
 export type SearchState = 'UNKNOWN' | 'INCOMPLETE' | 'TRUNCATED' | 'CHECKED';
-export function buildTransactionContext(rows: SplunkRow[], transactionId: string, mapping: Mapping,
+export function buildTransactionContext(rows: SplunkResults, transactionId: string, mapping: Mapping,
   searchMode: SplunkSearchMode = 'error-details', searchState: SearchState = 'UNKNOWN') {
   const start = performance.now();
-  if (rows.length > eventLimit) throw new ServiceError('LOG_LIMIT_EXCEEDED', 'Too many transaction events', 422);
+  const limit = eventLimit.parse(mapping.SPLUNK_MAX_EVENTS);
+  if (rows.length > limit) throw new ServiceError('LOG_LIMIT_EXCEEDED', `More than ${limit} Splunk events`, 422);
   const evidence = new EvidenceStore();
   const normalizationWarnings: Warning[] = [], correlationWarnings: Warning[] = [];
   const events: TransactionEvent[] = [], unverifiedEvents: TransactionEvent[] = [];
@@ -46,7 +47,7 @@ export function buildTransactionContext(rows: SplunkRow[], transactionId: string
       continue;
     }
     events.push(event);
-    if (event.source === 'APIC') continue;
+    if (event.source !== 'ACE') continue;
     const group = single(event.aceTransactionId);
     if (!group || !group.trim()) {
       ungroupedEvents.push(event.id);
@@ -64,7 +65,9 @@ export function buildTransactionContext(rows: SplunkRow[], transactionId: string
     .map(e => ({ eventId: e.id, indicators: e.errorIndicators }));
   const timeline = events.slice().sort(chronological).map(({ api, originalStatus, originalTimestamp, ...event }) => event);
   const dataAvailability = {
-    searchState, noResults: rows.length === 0, noConfirmedEvents: !events.length,
+    searchState, countState: rows.countState ?? 'UNKNOWN',
+    upstreamCompleteness: searchState === 'CHECKED' ? 'UNKNOWN' : searchState,
+    noResults: rows.length === 0, noConfirmedEvents: !events.length,
     apic: !!apic.length, ace: !!ace.length, apiIdentity: identityState(apic),
     unverified: !!unverifiedEvents.length, conflicts: !!excludedEvents.length, uncertainGrouping: !!ungroupedEvents.length,
     missingTimestamps: events.some(e => !e.timestamp),
@@ -76,6 +79,7 @@ export function buildTransactionContext(rows: SplunkRow[], transactionId: string
     eventCount: rows.length, apicCount: apic.length, aceCount: ace.length, groupCount: groups.size,
     errorCount: errorEvents.length, warningCount: warnings.length, warningCodes: [...new Set(warnings.map(w => w.code))] });
   return { evidence, context: { transactionId, searchMode, events, timeline, apicTransactions, aceTransactions,
+    unknownSourceEvents: events.filter(e => e.source === 'UNKNOWN').map(e => e.id),
     ungroupedEvents, unverifiedEvents, excludedEvents, errorEvents, correlationWarnings, normalizationWarnings, dataAvailability } };
 }
 export type TransactionContext = ReturnType<typeof buildTransactionContext>['context'];

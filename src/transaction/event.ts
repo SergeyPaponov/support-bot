@@ -1,10 +1,10 @@
 import { apiFields, type SplunkSearchMode } from '../splunk-search.js';
 import type { SplunkRow } from '../splunk.js';
 import type { Config } from '../config.js';
-import { EvidenceStore, object } from './evidence.js';
-import { httpStatus, normalizeField, single, utc, values, type Field } from './fields.js';
+import { EvidenceStore, object, durationFields } from './evidence.js';
+import { observeStatuses, normalizeField, single, utc, values, type Field } from './fields.js';
 
-export type Mapping = Pick<Config, 'SPLUNK_INDEX_ACE' | 'SPLUNK_INDEX_APIC'>;
+export type Mapping = Pick<Config, 'SPLUNK_INDEX_ACE' | 'SPLUNK_INDEX_APIC'> & Partial<Pick<Config, 'SPLUNK_MAX_EVENTS'>>;
 export type Warning = { eventId: string; code: string; field?: string };
 type AceStep = 'ACE_HTTP_REQUEST' | 'ACE_REQUEST' | 'ACE_RESPONSE' | 'PROVIDER_REQUEST' | 'PROVIDER_RESPONSE';
 const steps = new Map<string, AceStep>([
@@ -12,7 +12,7 @@ const steps = new Map<string, AceStep>([
   ['ToProvider', 'PROVIDER_REQUEST'], ['FromProvider', 'PROVIDER_RESPONSE'],
   ['ToProviderPS10', 'PROVIDER_REQUEST'], ['FromProviderPS10', 'PROVIDER_RESPONSE'],
 ] as const);
-type Indicator = 'HTTP_CLIENT_ERROR' | 'HTTP_SERVER_ERROR' | 'ACE_ERROR_LOG_LEVEL' | 'SPL_ERROR_FLAG' |
+type Indicator = 'POSSIBLE_HTTP_ERROR' | 'HTTP_CLIENT_ERROR' | 'HTTP_SERVER_ERROR' | 'ACE_ERROR_LOG_LEVEL' | 'SPL_ERROR_FLAG' |
   'EXPLICIT_ERROR_CODE' | 'EXPLICIT_ERROR_MESSAGE' | 'CONFLICTING_STATUS';
 
 export function normalizeEvent(row: SplunkRow, position: number, requested: string, mode: SplunkSearchMode,
@@ -50,42 +50,59 @@ export function normalizeEvent(row: SplunkRow, position: number, requested: stri
 
   const explicit = field('status_code');
   const returns = field('returnCode');
-  // A provider-specific returnCode can look like an HTTP code. Keep it as evidence only.
-  const returnOnly = returns !== undefined || (!explicit && row.raw_return_code != null);
-  const status = normalizeField(explicit, returnOnly ? undefined : row.status,
-    explicit === undefined && !returnOnly ? row.raw_status_code : undefined);
-  const http = httpStatus(status);
+  const http = observeStatuses({
+    status_code: explicit, raw_status_code: normalizeField(row.raw_status_code),
+    returnCode: returns, raw_return_code: normalizeField(row.raw_return_code), status: normalizeField(row.status),
+  });
   if (http.invalidStatus) warn('INVALID_STATUS');
-  if (returnOnly && !explicit) warn('UNVERIFIED_RETURN_CODE');
+  if (http.providerReturnCodes && http.httpStatus === undefined) warn('UNVERIFIED_RETURN_CODE');
   const logLevel = field('log_level', 'log_level', 'logLevel');
   const flag = normalizeField(row.is_error);
   if (Array.isArray(flag)) warn('AMBIGUOUS_FIELD', 'is_error');
-  const errorIndicators: { eventId: string; type: Indicator; field: string }[] = [];
-  function indicator(type: Indicator, field: string) { errorIndicators.push({ eventId: id, type, field }); }
+  const errorIndicators: { eventId: string; type: Indicator; field: string; certainty: 'OBSERVED' | 'CANDIDATE' }[] = [];
+  function indicator(type: Indicator, field: string, certainty: 'OBSERVED' | 'CANDIDATE' = 'OBSERVED') {
+    errorIndicators.push({ eventId: id, type, field, certainty });
+  }
   if (http.statusCandidates.length > 1) {
     warn('CONFLICTING_STATUS', 'status');
-    indicator('CONFLICTING_STATUS', 'status');
+    indicator('CONFLICTING_STATUS', 'statusObservations');
   }
-  if (http.statusCandidates.some(v => v >= 400 && v < 500)) indicator('HTTP_CLIENT_ERROR', 'status');
-  if (http.statusCandidates.some(v => v >= 500)) indicator('HTTP_SERVER_ERROR', 'status');
+  for (const observation of http.statusObservations) {
+    if (observation.semantics === 'DERIVED') continue;
+    const errors = observation.statusCandidates.filter(code => code >= 400);
+    if (observation.semantics === 'PROVIDER') {
+      if (errors.length) indicator('POSSIBLE_HTTP_ERROR', observation.field, 'CANDIDATE');
+      continue;
+    }
+    const certainty = http.httpStatus === undefined ? 'CANDIDATE' : 'OBSERVED';
+    if (errors.some(code => code < 500)) indicator('HTTP_CLIENT_ERROR', observation.field, certainty);
+    if (errors.some(code => code >= 500)) indicator('HTTP_SERVER_ERROR', observation.field, certainty);
+  }
   if (source === 'ACE' && values(logLevel).includes('Error')) indicator('ACE_ERROR_LOG_LEVEL', 'log_level');
   if (values(flag).includes('1')) indicator('SPL_ERROR_FLAG', 'is_error');
-  if (field('error_code', 'errorCode')) indicator('EXPLICIT_ERROR_CODE', 'error_code');
-  if (field('error_message', 'errorMessage')) indicator('EXPLICIT_ERROR_MESSAGE', 'error_message');
+  if (values(field('error_code', 'errorCode')).some(v => v.trim())) indicator('EXPLICIT_ERROR_CODE', 'error_code');
+  if (values(field('error_message', 'errorMessage')).some(v => v.trim())) indicator('EXPLICIT_ERROR_MESSAGE', 'error_message');
   const available = typeof row._raw === 'string' ? !!row._raw : row._raw?.some(Boolean);
   const detailAvailability: 'AVAILABLE' | 'MISSING' | 'OMITTED_BY_SEARCH_MODE' | 'UNKNOWN' = available ? 'AVAILABLE' : mode === 'full-details' || flag === '1' ? 'MISSING' :
     flag === '0' ? 'OMITTED_BY_SEARCH_MODE' : 'UNKNOWN';
 
   const api = source === 'APIC' ? Object.fromEntries(apiFields.map(k => [k, field(k)])) : undefined;
-  const durations = ['latency_info', 'time_to_serve_request', 'processTime', 'duration_ms'] as const;
-  const latency = durations.flatMap(key => {
-    const v = field(key, key, key);
-    if (!v && row[key] == null && !records.some(r => r[key] != null)) return [];
+  const latency = durationFields.flatMap(key => {
+    const originals = [row[key], ...records.map(r => r[key]), ...common.map(c => c[key])]
+      .filter(value => value != null && value !== '');
+    if (!originals.length) return [];
+    const reference = evidence.retainLatency(id, key, originals);
+    const structured = originals.some(v => typeof v === 'object' &&
+      (!Array.isArray(v) || v.some(item => typeof item === 'object')));
+    const v = normalizeField(...originals);
     const number = single(v);
     const known = key === 'duration_ms';
-    return [{ eventId: id, field: key, unit: known ? 'ms' : undefined,
-      durationMs: known && number && /^\d+(\.\d+)?$/.test(number) && Number(number) <= Number.MAX_SAFE_INTEGER ?
-        Number(number) : undefined }];
+    const durationMs = known && !structured && number && /^\d+(\.\d+)?$/.test(number) &&
+      Number(number) <= Number.MAX_SAFE_INTEGER ? Number(number) : undefined;
+    if (Array.isArray(v)) warn('AMBIGUOUS_FIELD', key);
+    const interpretation = structured ? 'STRUCTURED' : Array.isArray(v) ? 'CONFLICT' :
+      !known ? 'UNKNOWN_UNIT' : durationMs === undefined ? 'INVALID' : 'NORMALIZED';
+    return [{ ...reference, unit: known ? 'ms' : undefined, durationMs, interpretation }];
   });
   return { id, originalPosition: position, source, originalStep, eventType, correlationStatus, globalTransactionId,
     aceTransactionId, timestamp, timestampSource, originalTimestamp: timestampSource === '_time' ? row._time : row.exact_time ?? exact,

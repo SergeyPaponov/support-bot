@@ -98,7 +98,7 @@ test('invalid envelopes, incomplete results and resource bounds fail closed', as
     assert.throws(() => parseSplunkResponse(JSON.stringify({ results: [], ...patch })), { code: 'SPLUNK_INCOMPLETE' });
   assert.equal(parseSplunkResponse(JSON.stringify({ results: Array(200).fill(provider) })).length, 200);
   await assert.rejects(searchSplunk(config, input, async () => Response.json({ results: Array(201).fill(provider) })), { code: 'LOG_LIMIT_EXCEEDED' });
-  await assert.rejects(searchSplunk(config, input, async () => new Response('x'.repeat(1048577))), { code: 'UPSTREAM_TOO_LARGE' });
+  await assert.rejects(searchSplunk({ ...config, SPLUNK_MAX_RESPONSE_BYTES: 1048576 }, input, async () => new Response('x'.repeat(1048577))), { code: 'UPSTREAM_TOO_LARGE' });
 });
 
 test('debug logs correlate searches without credentials, diagnostics text or response bodies', async () => {
@@ -129,4 +129,102 @@ test('debug logs correlate searches without credentials, diagnostics text or res
   assert.equal(new Set(records.map(r => r.requestId)).size, 1);
   assert.ok(records.some(r => r.event === 'SPLUNK_SEARCH_COMPLETED' && r.eventCount === 4 && r.status === 200));
   assert.ok(records.some(r => r.event === 'SPLUNK_SEARCH_FAILED' && r.errorCode === 'SPLUNK_TLS'));
+});
+
+test('CR-01: both modes test every signal independently before raw suppression', () => {
+  for (const mode of ['error-details', 'full-details'] as const) {
+    const spl = buildSplunkSearch('apic', 'ace', 'id', mode);
+    const predicate = spl.split('\n').find(line => line.startsWith('| eval is_error'))!;
+    for (const key of ['status_code', 'raw_status_code', 'returnCode', 'raw_return_code',
+      'log_level', 'error_code', 'error_message'])
+      assert.ok(predicate.includes('isnotnull(mvfind(' + key + ','));
+    assert.doesNotMatch(predicate, /coalesce|mvfind\(status,/);
+    assert.equal(spl.match(/max_match=0/g)?.length, 2);
+    assert.equal(spl.includes('eval _raw = if(is_error=1, _raw, null())'), mode === 'error-details');
+  }
+});
+
+test('CR-03: delivery counts, upstream uncertainty and explicit truncation stay distinct', async () => {
+  const { buildTransactionContext } = await import('../src/transaction/context-builder.js');
+  const counted = { ...provider, wp2_count: '2' };
+  for (const [results, expected] of [[[], 'EMPTY'], [[provider], 'MISSING'],
+    [[counted, provider], 'PARTIAL'], [[counted, counted], 'MATCHED']] as const) {
+    const rows = await searchSplunk(config, input, async () => Response.json({ results, resultCount: results.length }));
+    assert.equal(rows.length, results.length);
+    const { dataAvailability } = buildTransactionContext(rows, input.transactionId, config).context;
+    assert.equal(dataAvailability.countState, expected);
+    assert.equal(dataAvailability.upstreamCompleteness, 'UNKNOWN');
+  }
+  for (const payload of [{ truncated: true }, { isTruncated: true }])
+    assert.throws(() => parseSplunkResponse(JSON.stringify({ ...payload, results: [] })),
+      { code: 'SPLUNK_INCOMPLETE', searchState: 'TRUNCATED' });
+  for (const patch of [{ resultCount: '0' }, { results: [counted] }, { partial: true }])
+    assert.throws(() => parseSplunkResponse(JSON.stringify({ results: [provider], ...patch })),
+      { code: 'SPLUNK_INCOMPLETE', searchState: 'INCOMPLETE' });
+  assert.throws(() => parseSplunkResponse('{"results":[],"resultCount":""}'), { code: 'SPLUNK_INVALID_RESPONSE' });
+});
+
+test('CR-04: Zod boundaries and defaults for Splunk only', () => {
+  assert.equal(config.SPLUNK_MAX_RESPONSE_BYTES, 5242880);
+  assert.equal(config.SPLUNK_MAX_EVENTS, 200);
+  for (const [key, min, max] of [['SPLUNK_MAX_EVENTS', 1, 1000], ['SPLUNK_MAX_RESPONSE_BYTES', 1024, 10485760]] as const) {
+    for (const n of [min, max]) assert.equal(readConfig({ ...env, [key]: String(n) })[key], n);
+    for (const n of [min - 1, max + 1, min + .5, NaN]) assert.throws(() => readConfig({ ...env, [key]: String(n) }));
+  }
+  assert.throws(() => buildSplunkSearch('a', 'b', 'tx', 'full-details', Infinity));
+});
+
+test('CR-04: custom event boundary covers SPL, form, parser and context', async () => {
+  const { buildTransactionContext } = await import('../src/transaction/context-builder.js');
+  for (const limit of [1, 201]) {
+    const custom = { ...config, SPLUNK_MAX_EVENTS: limit };
+    const results = Array(limit).fill(provider);
+    let form = new URLSearchParams();
+    const rows = await searchSplunk(custom, input, async (_, init) => {
+      form = init!.body as URLSearchParams;
+      return Response.json({ results });
+    });
+    assert.ok(form.get('search')?.includes('| head ' + (limit + 1) + '\n'));
+    for (const key of ['max_count', 'count']) assert.equal(form.get(key), String(limit + 1));
+    assert.equal(buildTransactionContext(rows, input.transactionId, custom).context.unverifiedEvents.length, limit);
+    results.push(provider);
+    await assert.rejects(searchSplunk(custom, input, async () => Response.json({ results })),
+      { code: 'LOG_LIMIT_EXCEEDED', message: 'More than ' + limit + ' Splunk events' });
+    assert.throws(() => buildTransactionContext(results, input.transactionId, custom), { code: 'LOG_LIMIT_EXCEEDED' });
+  }
+});
+
+test('CR-04: streamed UTF-8 response at byte limit and one byte over', async () => {
+  const custom = { ...config, SPLUNK_MAX_RESPONSE_BYTES: 1024 };
+  const text = '{"results":[],"extra":"é"}';
+  const bytes = Buffer.from(text + ' '.repeat(1024 - Buffer.byteLength(text)));
+  const response = (extra: boolean) => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(bytes.subarray(0, 512));
+      controller.enqueue(bytes.subarray(512));
+      if (extra) controller.enqueue(Buffer.from(' '));
+      controller.close();
+    },
+  }));
+  assert.deepEqual(await searchSplunk(custom, input, async () => response(false)), []);
+  await assert.rejects(searchSplunk(custom, input, async () => response(true)),
+    { code: 'UPSTREAM_TOO_LARGE', message: 'Splunk response exceeds 1024 bytes' });
+});
+
+test('CR-07: allow only known Splunk service codes and discard untrusted transport details', async () => {
+  const { safeErrorCode } = await import('../src/logger.js');
+  const { ServiceError } = await import('../src/contracts.js');
+  for (const code of ['UNAUTHORIZED', 'FORBIDDEN', 'RATE_LIMITED', 'HTTP_ERROR', 'SERVER_ERROR', 'TIMEOUT',
+    'TLS', 'CONNECTION', 'INVALID_JSON', 'INVALID_RESPONSE', 'SEARCH_ERROR', 'INCOMPLETE', 'CONFIG']
+    .map(s => 'SPLUNK_' + s).concat(['LOG_LIMIT_EXCEEDED', 'UPSTREAM_TOO_LARGE', 'INVALID_INPUT']))
+    assert.equal(safeErrorCode(new ServiceError(code, 'private')), code);
+  assert.equal(safeErrorCode(new ServiceError('SPLUNK_private', 'private')), 'INTERNAL_ERROR');
+  let logs = '';
+  const logger = createLogger({ config: { LOG_LEVEL: 'trace', LOG_DESTINATION: 'stdout' }, stdout: line => { logs += line; } });
+  await runWithLogContext(logger, () => assert.rejects(searchSplunk(config, input, async () => {
+    throw Object.assign(new Error('private-diagnostic'), { code: 'SPLUNK_private', payload: env.SPLUNK_TOKEN });
+  }), { code: 'SPLUNK_CONNECTION' }));
+  await logger.close();
+  assert.match(logs, /SPLUNK_CONNECTION/);
+  assert.doesNotMatch(logs, /private|Bearer/);
 });

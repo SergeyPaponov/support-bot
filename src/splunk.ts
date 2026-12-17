@@ -28,12 +28,20 @@ const envelope = z.object({
   preview: z.boolean().optional(), init_offset: z.number().optional(),
   truncated: z.boolean().optional(), isFinal: z.boolean().optional(),
   partial: z.boolean().optional(), isPartial: z.boolean().optional(), isTruncated: z.boolean().optional(),
-  isDone: z.boolean().optional(), resultCount: z.union([z.number(), z.string()]).optional(),
+  isDone: z.boolean().optional(), resultCount: z.union([z.number().int().nonnegative(), z.string().regex(/^\d+$/)]).optional(),
 });
-const incomplete = () => new ServiceError('SPLUNK_INCOMPLETE', 'Splunk results may be incomplete');
+export class IncompleteSearchError extends ServiceError {
+  constructor(readonly searchState: 'TRUNCATED' | 'INCOMPLETE') {
+    super('SPLUNK_INCOMPLETE', 'Splunk results may be incomplete');
+  }
+}
+const incomplete = () => new IncompleteSearchError('INCOMPLETE');
+export type CountState = 'MATCHED' | 'MISSING' | 'PARTIAL' | 'EMPTY';
+export type SplunkResults = SplunkRow[] & { readonly countState?: CountState };
 const invalid = () => new ServiceError('SPLUNK_INVALID_RESPONSE', 'Invalid Splunk response structure');
 
-export function parseSplunkResponse(text: string) {
+export function parseSplunkResponse(text: string, limit = eventLimit.parse(undefined)): SplunkResults {
+  if (!eventLimit.safeParse(limit).success) throw new ServiceError('SPLUNK_CONFIG', 'Invalid Splunk event limit', 500);
   let json: unknown;
   try { json = JSON.parse(text); }
   catch { throw new ServiceError('SPLUNK_INVALID_JSON', 'Invalid Splunk JSON'); }
@@ -42,25 +50,32 @@ export function parseSplunkResponse(text: string) {
   const { messages, results, preview, init_offset, truncated, partial, isFinal, resultCount } = parsed.data;
   if (messages.some(m => !/^(info|debug|warn|warning)$/i.test(m.type)))
     throw new ServiceError('SPLUNK_SEARCH_ERROR', 'Splunk reported a search error');
-  if (parsed.data.isPartial || parsed.data.isTruncated || parsed.data.isDone === false ||
-      preview || init_offset || truncated || partial || isFinal === false ||
+  if (truncated || parsed.data.isTruncated) throw new IncompleteSearchError('TRUNCATED');
+  if (parsed.data.isPartial || parsed.data.isDone === false ||
+      preview || init_offset || partial || isFinal === false ||
       messages.some(m => /truncat|incomplete|partial|limit (?:was |has been )?reached|reached .*limit|exceed|auto.?finaliz|prematurely finaliz|timed? ?out|skipp|unavailable|not all|missing peer|maximum number/i.test(m.text)))
     throw incomplete();
   if (!results) throw invalid();
-  if (results.length > eventLimit)
-    throw new ServiceError('LOG_LIMIT_EXCEEDED', 'More than 200 Splunk events', 422);
+  if (results.length > limit)
+    throw new ServiceError('LOG_LIMIT_EXCEEDED', `More than ${limit} Splunk events`, 422);
   if (resultCount !== undefined && Number(resultCount) !== results.length) throw incomplete();
-  return results.map(value => {
+  let counted = 0;
+  const rows = results.map(value => {
     const event = row.safeParse(value);
     if (!event.success) throw invalid();
     const { wp2_count, ...data } = event.data;
     if (wp2_count !== undefined && Number(wp2_count) !== results.length) throw incomplete();
+    if (wp2_count !== undefined) counted++;
     return data;
   });
+  // Preserve the array contract. Counts cover delivery after head, never upstream completeness.
+  const countState: CountState = !rows.length ? 'EMPTY' : !counted ? 'MISSING' :
+    counted === rows.length ? 'MATCHED' : 'PARTIAL';
+  return Object.defineProperty(rows, 'countState', { value: countState });
 }
 
 // Replace arbitrary fetch/stream diagnostics before the shared HTTP logger sees them.
-function transportError(error: unknown): ServiceError {
+function transportError(error: unknown, bytes: number): ServiceError {
   if (error instanceof UpstreamHttpError) {
     const status = error.upstreamStatus;
     const category = status === 401 ? 'UNAUTHORIZED' : status === 403 ? 'FORBIDDEN' :
@@ -68,7 +83,7 @@ function transportError(error: unknown): ServiceError {
     return new ServiceError('SPLUNK_' + category, `Splunk returned HTTP ${status}`);
   }
   if (error instanceof ServiceError && error.code === 'UPSTREAM_TOO_LARGE')
-    return new ServiceError(error.code, 'Splunk response exceeds 1 MiB');
+    return new ServiceError(error.code, `Splunk response exceeds ${bytes} bytes`);
   if (error instanceof ServiceError && error.code === 'UPSTREAM_EMPTY') return invalid();
   const cause = error instanceof Error && error.cause ? error.cause : error;
   const code = (cause as NodeJS.ErrnoException | null)?.code ?? '';
@@ -87,7 +102,7 @@ export async function searchSplunk(config: Config, input: SplunkInput, fetcher: 
   if (!settings.success) throw new ServiceError('SPLUNK_CONFIG', 'Missing or invalid Splunk configuration', 500);
   const c = settings.data;
   const mode = input.mode ?? 'error-details';
-  const search = buildSplunkSearch(c.SPLUNK_INDEX_APIC, c.SPLUNK_INDEX_ACE, input.transactionId, mode);
+  const search = buildSplunkSearch(c.SPLUNK_INDEX_APIC, c.SPLUNK_INDEX_ACE, input.transactionId, mode, c.SPLUNK_MAX_EVENTS);
   const window = absolute.optional().safeParse(input.window);
   if (!window.success) throw new ServiceError('INVALID_INPUT', 'Invalid Splunk time window', 400);
   const earliest_time = window.data ? String(Date.parse(window.data.from) / 1000) : c.SPLUNK_ET;
@@ -102,12 +117,13 @@ export async function searchSplunk(config: Config, input: SplunkInput, fetcher: 
     const text = await requestText(fetcher, 'Splunk', url, {
       method: 'POST', headers: { authorization: `Bearer ${c.SPLUNK_TOKEN}`, 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ search, output_mode: 'json', exec_mode: 'oneshot', earliest_time, latest_time,
-        max_count: String(eventLimit + 1), count: String(eventLimit + 1) }),
+        max_count: String(c.SPLUNK_MAX_EVENTS + 1), count: String(c.SPLUNK_MAX_EVENTS + 1) }),
     }, config.UPSTREAM_TIMEOUT_MS, {
-      logResponseBody: false, sanitizeTransportError: transportError, onResponse: value => { status = value; },
+      logResponseBody: false, maxResponseBytes: c.SPLUNK_MAX_RESPONSE_BYTES,
+      sanitizeTransportError: error => transportError(error, c.SPLUNK_MAX_RESPONSE_BYTES), onResponse: value => { status = value; },
     });
     if (status === 206) throw incomplete();
-    const events = parseSplunkResponse(text);
+    const events = parseSplunkResponse(text, c.SPLUNK_MAX_EVENTS);
     logger?.emit('info', 'SPLUNK_SEARCH_COMPLETED', { ...metadata, status, eventCount: events.length, durationMs: performance.now() - start });
     return events;
   } catch (error) {

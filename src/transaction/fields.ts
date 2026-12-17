@@ -44,3 +44,25 @@ export function utc(field: Field): string | undefined {
   if (fraction.length > 9) return;
   return new Date(text).toISOString().slice(0, 20) + fraction.padEnd(9, '0') + 'Z';
 }
+
+type StatusSource = 'status' | 'status_code' | 'raw_status_code' | 'returnCode' | 'raw_return_code';
+export function observeStatuses(fields: Record<StatusSource, Field>) {
+  const providerReturnCodes = normalizeField(fields.returnCode, fields.raw_return_code);
+  const explicitValues = new Set(values(normalizeField(fields.status_code, fields.raw_status_code)));
+  const observations = (Object.keys(fields) as StatusSource[]).flatMap(field => {
+    const original = fields[field];
+    if (!original) return [];
+    const provider = field === 'returnCode' || field === 'raw_return_code';
+    // Don't count the projected alias as a second independent observation.
+    const derived = field === 'status' && (providerReturnCodes !== undefined ||
+      values(original).every(value => explicitValues.has(value)));
+    const semantics = provider ? 'PROVIDER' as const : derived ? 'DERIVED' as const : 'HTTP' as const;
+    return [{ field, original, semantics, ...httpStatus(original) }];
+  });
+  const supported = observations.filter(o => o.semantics === 'HTTP');
+  const http = httpStatus(normalizeField(...supported.map(o => o.original)));
+  const statusCandidates = [...new Set(observations.flatMap(o => o.statusCandidates))];
+  const certainty = http.httpStatus !== undefined ? 'CONFIRMED' : http.statusCandidates.length > 1 ?
+    'AMBIGUOUS' : statusCandidates.length ? 'CANDIDATE' : 'UNKNOWN';
+  return { ...http, statusCandidates, statusObservations: observations, providerReturnCodes, statusCertainty: certainty };
+}

@@ -22,7 +22,7 @@ test('both projections detect any multivalue error before optional suppression',
     const spl = buildSplunkSearch('gateway', 'integration', globalId, mode);
     assert.ok(spl.includes('mvfind(status'));
     assert.ok(spl.includes('mvfind(log_level'));
-    assert.ok(spl.includes('coalesce(returnCode, status_code, raw_return_code, raw_status_code)'));
+    assert.ok(spl.includes('mvdedup(mvappend(status_code, raw_status_code, returnCode, raw_return_code))'));
     for (const field of projection) assert.ok(spl.split('table ').at(-1)!.split(', ').includes(field));
     if (mode === 'error-details') assert.ok(spl.indexOf('eval is_error') < spl.indexOf('eval _raw'));
     else assert.ok(!spl.includes('eval _raw'));
@@ -165,4 +165,88 @@ test('structured latency stays private and contradictory status metadata remains
   assert.deepEqual(evidence.original('splunk:1')?.latency_info, [{ task: 'private-task' }]);
   assert.doesNotMatch(JSON.stringify(context), /private-task/);
   assert.ok(context.normalizationWarnings.some(w => w.code === 'CONFLICTING_STATUS'));
+});
+
+test('CR-01/02: conflicting provider codes retain explicit HTTP semantics and uncertainty', () => {
+  for (const [status_code, returnCode] of [[500, 200], [200, 500]] as const) {
+    const event = build([ace('Response', { status_code, returnCode, status: [status_code, returnCode], is_error: 1,
+      _raw: '{"sensitive":"private"}' })]).context.events[0]!;
+    assert.equal(event.httpStatus, status_code);
+    assert.equal(event.statusCertainty, 'CONFIRMED');
+    assert.equal(event.providerReturnCodes, String(returnCode));
+    assert.deepEqual(event.statusCandidates, [status_code, returnCode]);
+    assert.equal(event.detailAvailability, 'AVAILABLE');
+    assert.ok(event.errorIndicators.some(i => i.type === 'CONFLICTING_STATUS'));
+    assert.equal(event.errorIndicators.some(i => i.type === 'HTTP_SERVER_ERROR'), status_code === 500);
+    assert.equal(event.errorIndicators.some(i => i.type === 'POSSIBLE_HTTP_ERROR' &&
+      i.certainty === 'CANDIDATE' && i.field === 'returnCode'), returnCode === 500);
+  }
+});
+test('CR-02: the SPL alias cannot independently confirm its provider source', () => {
+  const event = (fields: Partial<SplunkRow>) => build([ace('Response', fields)]).context.events[0]!;
+  for (const fields of [{ returnCode: 400 }, { returnCode: 400, status: 400 }, { raw_return_code: '400', status: '400' }]) {
+    const row = event(fields);
+    assert.equal(row.httpStatus, undefined);
+    assert.deepEqual(row.statusCandidates, [400]);
+    assert.equal(row.statusCertainty, 'CANDIDATE');
+    assert.ok(row.errorIndicators.every(i => i.certainty === 'CANDIDATE'));
+  }
+  assert.equal(event({ status_code: 400 }).httpStatus, 400);
+  assert.equal(event({ status: '400 Bad Request' }).httpStatus, 400);
+  assert.equal(event({ returnCode: 'P01' }).providerReturnCodes, 'P01');
+  assert.deepEqual(event({ returnCode: 'P01' }).statusCandidates, []);
+  const conflict = event({ status_code: [200, 500] });
+  assert.equal(conflict.statusCertainty, 'AMBIGUOUS');
+  assert.equal(conflict.httpStatus, undefined);
+  assert.equal(event({}).errorIndicators.length, 0);
+  assert.equal(event({ log_level: 'Error' }).errorIndicators[0]?.type, 'ACE_ERROR_LOG_LEVEL');
+  const providerError = event({ status_code: 200, error_code: 'P', error_message: 'sensitive', is_error: 1 });
+  assert.equal(providerError.httpStatus, 200);
+  assert.deepEqual(providerError.errorIndicators.map(i => i.type), ['SPL_ERROR_FLAG', 'EXPLICIT_ERROR_CODE', 'EXPLICIT_ERROR_MESSAGE']);
+});
+test('CR-05: latency references recover projected, raw and commonData values privately', () => {
+  const { context, evidence } = build([ace('Response', { duration_ms: '12.5', processTime: 19,
+    _raw: '{"latency_info":[{"task":"private-task"}],"commonData":{"processTime":22}}' }),
+    { ...apic, duration_ms: 0, time_to_serve_request: '90' }, apic, { ...apic, duration_ms: [1, 2] }]);
+  const observations = context.events[0]!.latency;
+  assert.equal(observations[2]?.durationMs, 12.5);
+  assert.deepEqual(evidence.latency(observations[0]!), [[{ task: 'private-task' }]]);
+  assert.equal(observations[0]?.interpretation, 'STRUCTURED');
+  assert.deepEqual(evidence.latency(observations[1]!), [19, 22]);
+  assert.equal(observations[1]?.interpretation, 'CONFLICT');
+  assert.equal(context.events[1]?.latency[0]?.interpretation, 'UNKNOWN_UNIT');
+  assert.equal(context.events[1]?.latency[1]?.durationMs, 0);
+  assert.deepEqual(context.events[2]?.latency, []);
+  assert.equal(context.events[3]?.latency[0]?.durationMs, undefined);
+  assert.equal(JSON.stringify(evidence), '{}');
+  assert.doesNotMatch(JSON.stringify(context), /private-task/);
+});
+test('CR-06: APIC and unknown indexes never affect ACE membership or grouping completeness', () => {
+  const unknown = { ...base, index: 'unknown', ace_transaction_id: 'fake' };
+  for (const rows of [[apic, unknown], [apic, unknown, ace('Response')]]) {
+    const c = build(rows).context;
+    assert.deepEqual(c.unknownSourceEvents, ['splunk:2']);
+    assert.equal(c.timeline.length, rows.length);
+    assert.deepEqual(c.ungroupedEvents, []);
+    assert.equal(c.dataAvailability.uncertainGrouping, false);
+    assert.equal(c.aceTransactions.length, rows.length - 2);
+    assert.ok(c.aceTransactions.every(g => g.aceTransactionId === 'A'));
+  }
+});
+
+test('CR-02: a repeated HTTP projection supplies no independent error evidence', () => {
+  const event = build([ace('Response', { status: '400', status_code: 400 })]).context.events[0]!;
+  assert.equal(event.httpStatus, 400);
+  assert.deepEqual(event.errorIndicators.map(i => i.field), ['status_code']);
+  assert.equal(event.statusObservations.find(o => o.field === 'status')?.semantics, 'DERIVED');
+});
+
+test('CR-04: the raw parsing budget stays independent of the larger response allowance', () => {
+  const raw = JSON.stringify({ opaque: 'z'.repeat(240000) });
+  const { context, evidence } = build(Array(5).fill({ ...apic, _raw: raw }));
+  assert.equal(context.events.length, 5);
+  assert.equal(evidence.parsed('splunk:4').length, 1);
+  assert.equal(evidence.parsed('splunk:5').length, 0);
+  assert.equal(evidence.original('splunk:5')?._raw, raw);
+  assert.ok(context.normalizationWarnings.some(w => w.code === 'RAW_LIMIT' && w.eventId === 'splunk:5'));
 });

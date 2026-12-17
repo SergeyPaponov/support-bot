@@ -1,5 +1,7 @@
 import type { SplunkRow } from '../splunk.js';
 
+export const durationFields = ['latency_info', 'time_to_serve_request', 'processTime', 'duration_ms'] as const;
+type LatencyRef = { eventId: string; field: typeof durationFields[number] };
 export type Metadata = Record<string, unknown>;
 export const object = (value: unknown): Metadata =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Metadata : {};
@@ -21,7 +23,15 @@ function bounded(text: string) {
 export class EvidenceStore {
   #rows = new Map<string, SplunkRow>();
   #parsed = new Map<string, Metadata[]>();
+  // Parsing is independent of transport size. Oversized values remain available as original evidence.
   #remaining = 1048576;
+  #latency = new Map<string, readonly unknown[]>();
+  retainLatency(eventId: string, field: LatencyRef['field'], originals: unknown[]): LatencyRef {
+    this.#latency.set(eventId + ':' + field, originals);
+    return { eventId, field };
+  }
+  latency(ref: LatencyRef) { return this.#latency.get(ref.eventId + ':' + ref.field); }
+
   original(id: string) { return this.#rows.get(id); }
   parsed(id: string): readonly Metadata[] { return this.#parsed.get(id) ?? []; }
 
