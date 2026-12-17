@@ -1,3 +1,4 @@
+import { searchSplunk, type SplunkInput } from './splunk.js';
 import { parseDocument } from 'yaml';
 import { z } from 'zod';
 import { isDraftSpecTemplate, type Config } from './config.js';
@@ -21,6 +22,9 @@ export class Providers {
     this.apiConnectEvents = traceFunction('providers', 'apiConnectEvents', this.apiConnectEvents);
     this.resolveTransactionApi = traceFunction('providers', 'resolveTransactionApi', this.resolveTransactionApi);
     this.spec = traceFunction('providers', 'spec', this.spec);
+  }
+  splunkEvents(input: SplunkInput) {
+    return searchSplunk(this.config, input, this.fetcher);
   }
   private get(name: string, url: string, accept = 'application/json, application/yaml, text/yaml') {
     return requestApicText(this.tokens, this.fetcher, name, url, { headers: { accept } }, this.config.UPSTREAM_TIMEOUT_MS);

@@ -6,7 +6,7 @@ TypeScript-сервер диагностики API-транзакций. Сер�
 
 Целевая версия: **API Connect 10.0.8.10**. Источник логов — только нативный Analytics API API Connect, доступный через Platform API host (тот же API используется интерфейсом API Manager). Management API предоставляет спецификации. Прямое подключение к DataPower больше не требуется. LLM-коннектор принимает prompt в `text` и два base64-файла в `files`.
 
-В этой ветке Splunk полностью исключён из извлечения логов: `SPLUNK_*` не требуются и игнорируются, запросы в Splunk не выполняются. Для совместимости REST поле `sources.splunk` сохранено и всегда равно `0`; логи имеют IDs `apic:*`. Успешный пустой поиск Analytics возвращает `404 TRANSACTION_NOT_FOUND`, ошибка Analytics прерывает анализ; fallback на другой источник отсутствует. Swagger извлекается из draft API, а коннектор возвращает Markdown в поле `analysis`; sanitization policy и auth сохранены. Observability и защита размера LLM response описаны ниже.
+Для анализа настройки Splunk необязательны. REST API не вызывает клиент Splunk даже при заполненных настройках. Для совместимости REST поле `sources.splunk` сохранено и всегда равно `0`; логи имеют IDs `apic:*`. Успешный пустой поиск Analytics возвращает `404 TRANSACTION_NOT_FOUND`, ошибка Analytics прерывает анализ; fallback на другой источник отсутствует. Swagger извлекается из draft API, а коннектор возвращает Markdown в поле `analysis`; sanitization policy и auth сохранены. Observability и защита размера LLM response описаны ниже.
 
 ```mermaid
 flowchart LR
@@ -287,3 +287,15 @@ Findings содержат `logId`, `fieldPath`, исходный `specPointer` �
 Все тестовые значения синтетические. Regression suite проверяет HTTP 400 pattern/length/type/enum ошибки, missing required, nested JSON, repeated-value policy, mandatory credentials, output leakage, invalid/missing policy, unsupported schema features, isolated regex timeout, REST calls и отсутствие MCP endpoint. Реальные внешние системы не вызываются.
 
 WP1 не включает Splunk Transaction Verification, Specification Consistency enforcement, ужесточение transaction-to-API matching, новые auth/RBAC, контейнеризацию, OpenShift Deployment, merge или deploy.
+
+## WP2 — внутренний клиент Splunk
+
+Метод `Providers.splunkEvents({ transactionId })` ищет Global Transaction ID в двух индексах через `POST /services/search/jobs` (oneshot, JSON). По умолчанию `mode: 'error-details'` сохраняет все строки и оставляет `_raw` только для 4xx, 5xx и ACE Error. Явный режим `full-details` возвращает исходные данные всех событий. Порядок, повторы и многозначные поля сохраняются. Пустой результат — `[]`. Данные не передаются в REST, LLM или журналы приложения. Автоматического повторного поиска и переключения источников нет.
+
+Для вызова нужны четыре настройки из `.env.example`. Укажите в `SPLUNK_HOSTNAME` HTTPS origin с портом Splunk REST API, без пути и учётных данных. HTTP разрешён только на loopback для тестов. В `SPLUNK_TOKEN` передайте готовый токен без префикса Bearer. Храните его вне Git и обновляйте вручную. Клиент не повторяет 401 и не использует токены APIC. Имена `SPLUNK_INDEX_APIC` и `SPLUNK_INDEX_ACE` допускают до 128 латинских букв, цифр, подчёркиваний и дефисов, кроме начального дефиса. Заполненные поля проверяются при запуске. Таймаут задаёт `UPSTREAM_TIMEOUT_MS`. Действуют общие настройки прокси и проверки TLS.
+
+Оба режима используют `SPLUNK_ET=-14d` и `SPLUNK_LT=now`. Допустимы относительные выражения Splunk, например `-2d@d`. Пара ISO-границ `window: transactionSearchWindow(now)` имеет приоритет над обеими настройками и передаётся в секундах Unix с миллисекундами. Окно Analytics не меняется.
+
+Лимиты клиента составляют 1 МиБ и 200 событий. После сортировки SPL выбирает до 201 строки и вычисляет `wp2_count` до команды table. Запрос задаёт max_count=201 и count=201, чтобы обнаружить переполнение без зависимости от стандартного размера выдачи. Клиент отклоняет лишнюю строку, несовпадение переданных счётчиков, HTTP 206, preview, ненулевой offset, признаки неполного ответа и сообщения об усечении. При ошибке поиска даже HTTP 200 не считается успехом. В логах остаются категория ошибки и метаданные запроса без текста сообщений и тела ответа.
+
+Перед эксплуатацией проверьте ограничения oneshot (включая max_count), limits.conf, права на оба индекса и доступность поисковых узлов. Сервер должен разрешать выдачу минимум 201 строки. Клиент не может обнаружить потерю данных до подсчёта, молчаливое усечение без счётчика или отсутствие событий из-за прав, retention или задержки индексации. Поиск по фразе не подтверждает совпадение конкретного поля ID.

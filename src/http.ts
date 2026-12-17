@@ -9,6 +9,7 @@ export class UpstreamHttpError extends ServiceError {
   constructor(name: string, readonly upstreamStatus: number) { super('UPSTREAM_HTTP_ERROR', `${name} returned HTTP ${upstreamStatus}`); }
 }
 type ResponseOptions = {
+  sanitizeTransportError?: (error: unknown) => ServiceError;
   maxResponseBytes?: number; oversizedCode?: string; validateBody?: (text: string) => void;
   logResponseBody?: boolean; onResponse?: (status: number) => void; retryAttempt?: number;
 };
@@ -65,7 +66,8 @@ export const requestText = traceFunction('http', 'requestText', async function(f
     options.validateBody?.(text);
     if (options.logResponseBody !== false && logger?.wantsBody(status)) logger.writeBody('HTTP_RESPONSE_BODY_IN', { ...metadata, status }, logger.prepareBody(bytes, true, response.headers.get('content-type') ?? undefined));
     return text;
-  } catch (error) {
+  } catch (caught) {
+    const error = options.sanitizeTransportError?.(caught) ?? caught;
     if (options.logResponseBody === false) markPrivateHttpError(error);
     logger?.emit('error', 'HTTP_UPSTREAM_ERROR', { ...metadata, status, durationMs: performance.now() - started,
       suppressErrorBodies: options.logResponseBody === false, error });

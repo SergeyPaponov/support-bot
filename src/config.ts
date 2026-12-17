@@ -1,3 +1,4 @@
+import { splunkIndex } from './splunk-search.js';
 import { z } from 'zod';
 import { loggingConfigSchema } from './observability/config.js';
 
@@ -32,7 +33,23 @@ const connectorEndpoint = endpoint.refine(value => {
     !/[{}]/.test(url.origin) && !/[{}]/.test(url.search);
 }, 'Use {org}, {catalog}, {connector_id} only in the connector URL path, or a fully configured URL');
 const connectorId = z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,199}$/).optional();
+const optionalSetting = <T extends z.ZodTypeAny>(schema: T) =>
+  z.preprocess(value => value === '' ? undefined : value, schema.optional());
+const splunkTime = z.string().regex(/^[a-zA-Z0-9@+.:_-]{1,80}$/);
+export const splunkSettings = z.object({
+  SPLUNK_HOSTNAME: endpoint.refine(value => /^https?:\/\/[^/?#@\\\s{}]+\/?$/.test(value), 'Expected a Splunk origin'),
+  SPLUNK_TOKEN: z.string().regex(/^[A-Za-z0-9._~+\/-]+=*$/),
+  SPLUNK_INDEX_APIC: splunkIndex,
+  SPLUNK_INDEX_ACE: splunkIndex,
+  SPLUNK_ET: splunkTime.default('-14d'),
+  SPLUNK_LT: splunkTime.default('now'),
+});
 const configSchema = z.object({
+  ...splunkSettings.shape,
+  SPLUNK_HOSTNAME: optionalSetting(splunkSettings.shape.SPLUNK_HOSTNAME),
+  SPLUNK_TOKEN: optionalSetting(splunkSettings.shape.SPLUNK_TOKEN),
+  SPLUNK_INDEX_APIC: optionalSetting(splunkIndex),
+  SPLUNK_INDEX_ACE: optionalSetting(splunkIndex),
   HOST: z.string().default('127.0.0.1'),
   PORT: z.coerce.number().int().min(0).max(65535).default(3000),
   SERVER_API_KEY: z.string().min(24),
@@ -74,7 +91,7 @@ const configSchema = z.object({
   }
 });
 export type Config = z.infer<typeof configSchema>;
-const credentialKeys = ['SERVER_API_KEY', 'LLM_API_KEY', 'APIC_TOKEN_USERNAME', 'APIC_TOKEN_PASSWORD',
+const credentialKeys = ['SPLUNK_TOKEN', 'SERVER_API_KEY', 'LLM_API_KEY', 'APIC_TOKEN_USERNAME', 'APIC_TOKEN_PASSWORD',
   'APIC_TOKEN_REALM', 'APIC_TOKEN_CLIENT_ID', 'APIC_TOKEN_CLIENT_SECRET'] as const;
 export function configuredSecrets(config: Partial<Record<typeof credentialKeys[number], string | undefined>>) {
   return credentialKeys.map(key => config[key]).filter((value): value is string => !!value);
