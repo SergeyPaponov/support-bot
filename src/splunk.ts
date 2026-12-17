@@ -3,7 +3,7 @@ import { splunkSettings, type Config } from './config.js';
 import { ServiceError, transactionSearchWindow } from './contracts.js';
 import { requestText, UpstreamHttpError, type Fetch } from './http.js';
 import { getLogger, rememberSensitive } from './observability/context.js';
-import { buildSplunkSearch, eventLimit, type SplunkSearchMode } from './splunk-search.js';
+import { buildSplunkSearch, eventLimit, projection, type SplunkSearchMode } from './splunk-search.js';
 
 export type SplunkInput = {
   transactionId: string;
@@ -11,12 +11,17 @@ export type SplunkInput = {
   window?: ReturnType<typeof transactionSearchWindow>;
 };
 
-const field = z.union([z.string(), z.array(z.string())]);
+const scalar = z.union([z.string(), z.number().finite()]);
+const field = z.union([scalar, z.array(scalar)]).nullish();
+const fields = Object.fromEntries(projection.map(key => [key, field])) as Record<typeof projection[number], typeof field>;
 const row = z.object({
-  _time: field, index: field, caller: field.optional(), service: field.optional(),
-  step: field.optional(), status: field.optional(), _raw: field.optional(),
+  ...fields,
+  latency_info: z.union([field, z.record(z.unknown()), z.array(z.record(z.unknown()))]),
+  index: z.union([z.string(), z.array(z.string())]),
+  _raw: z.union([z.string(), z.array(z.string())]).nullish(),
   wp2_count: z.union([z.number().int(), z.string().regex(/^\d+$/)]).optional(),
 });
+export type SplunkRow = Omit<z.infer<typeof row>, 'wp2_count'>;
 const envelope = z.object({
   results: z.array(z.unknown()).optional(),
   messages: z.array(z.object({ type: z.string(), text: z.string() })).default([]),

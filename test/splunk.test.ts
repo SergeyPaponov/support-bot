@@ -41,7 +41,7 @@ test('provider posts one encoded Bearer oneshot, defaults to error details and p
   const form = new URLSearchParams(await request.text());
   const search = form.get('search')!;
   assert.ok(search.startsWith('search (index=synthetic_apic OR index=synthetic_ace) "global:tx-42"'));
-  assert.match(search, /rex .*raw_status_code.*rex .*raw_return_code.*eval _raw = if.*commonData.logLevel.*sort 0 _time, exact_time/s);
+  assert.match(search, /rex .*raw_status_code.*rex .*raw_return_code.*commonData.logLevel.*eval is_error.*eval _raw = if.*sort 0 _time, exact_time/s);
   assert.deepEqual(Object.fromEntries(form), { search, earliest_time: '-14d', latest_time: 'now', max_count: '201', count: '201', exec_mode: 'oneshot', output_mode: 'json' });
 });
 
@@ -56,7 +56,7 @@ test('scenario B preserves the statusless ACE error and full mode keeps successf
     });
     assert.deepEqual(events, results);
     assert.equal(query.includes('eval _raw'), mode === 'error-details');
-    assert.equal(query.includes('rex field'), mode === 'error-details');
+    assert.equal(query.includes('rex field'), true);
   }
 });
 
@@ -91,7 +91,7 @@ test('optional settings, origin restrictions and SPL injection defense', async (
 });
 
 test('invalid envelopes, incomplete results and resource bounds fail closed', async () => {
-  for (const value of [{}, [], { results: [{}] }, { results: [{ ...provider, status: [1] }] }])
+  for (const value of [{}, [], { results: [{}] }, { results: [{ ...provider, status: [{}] }] }])
     assert.throws(() => parseSplunkResponse(JSON.stringify(value)), { code: 'SPLUNK_INVALID_RESPONSE' });
   for (const patch of [{ preview: true }, { isPartial: true }, { isDone: false }, { init_offset: 1 }, { truncated: true }, { resultCount: 2 },
     { results: [{ ...provider, wp2_count: '2' }] }, { messages: [{ type: 'WARN', text: 'Results truncated' }] }])

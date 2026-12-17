@@ -299,3 +299,45 @@ WP1 не включает Splunk Transaction Verification, Specification Consist
 Лимиты клиента составляют 1 МиБ и 200 событий. После сортировки SPL выбирает до 201 строки и вычисляет `wp2_count` до команды table. Запрос задаёт max_count=201 и count=201, чтобы обнаружить переполнение без зависимости от стандартного размера выдачи. Клиент отклоняет лишнюю строку, несовпадение переданных счётчиков, HTTP 206, preview, ненулевой offset, признаки неполного ответа и сообщения об усечении. При ошибке поиска даже HTTP 200 не считается успехом. В логах остаются категория ошибки и метаданные запроса без текста сообщений и тела ответа.
 
 Перед эксплуатацией проверьте ограничения oneshot (включая max_count), limits.conf, права на оба индекса и доступность поисковых узлов. Сервер должен разрешать выдачу минимум 201 строки. Клиент не может обнаружить потерю данных до подсчёта, молчаливое усечение без счётчика или отсутствие событий из-за прав, retention или задержки индексации. Поиск по фразе не подтверждает совпадение конкретного поля ID.
+
+## WP3 — нормализация и корреляция транзакций
+
+Внутренний модуль `src/transaction/context-builder.ts` не обращается к сети. Пример для уже полученного результата WP2
+
+```ts
+const { context, evidence } = buildTransactionContext(rows, transactionId, config, mode);
+```
+
+Передавайте тот же режим, что и при поиске. По умолчанию используется `error-details`. Пятый аргумент `searchState` принимает UNKNOWN (по умолчанию), CHECKED, INCOMPLETE или TRUNCATED. Сам клиент WP2 по-прежнему отклоняет обнаруженные неполные результаты. Ошибку клиента нельзя подменять пустым массивом.
+
+### Изменения SPL относительно WP2
+
+Оба режима выполняют одинаковые две команды rex для raw_status_code и raw_return_code. После прежних вычислений exact_time, caller, service и step применяется общий фрагмент
+
+```spl
+| eval ace_transaction_id = 'commonData.transactionId'
+| eval global_transaction_id = coalesce(mvdedup(mvappend('commonData.globalTransactionId', global_transaction_id)), 'commonData.globalTransactionId', global_transaction_id)
+| eval log_level = 'commonData.logLevel'
+| eval error_code = errorCode, error_message = errorMessage, provider = providerSystem
+| eval status = coalesce(returnCode, status_code, raw_return_code, raw_status_code)
+| eval is_error = if(isnotnull(mvfind(status, "^[45][0-9][0-9]")) OR isnotnull(mvfind(log_level, "^Error$")), 1, 0)
+```
+
+Только в `error-details` следует `| eval _raw = if(is_error=1, _raw, null())`. Сортировка, head, eventstats и окно WP2 сохранены. Итоговая проекция обоих режимов
+
+```spl
+| table _time, index, caller, service, step, status, exact_time, global_transaction_id, ace_transaction_id, log_level, error_code, error_message, provider, is_error, status_code, returnCode, raw_status_code, raw_return_code, api_ref, api_name, api_version, org_id, org_name, catalog_id, catalog_name, request_method, http_method, uri_path, transaction_id, latency_info, time_to_serve_request, processTime, duration_ms, _raw, wp2_count
+```
+
+mvfind учитывает совпадение на позиции 0 и последующие значения. mvappend сохраняет одновременно наблюдаемые глобальные ID для выявления противоречий. Проверка SPL выполнена на уровне генератора, без живого Splunk.
+
+### Внутренняя модель
+
+- `events` содержит подтверждённые события в порядке выдачи. ID вида `splunk:1` задаётся исходной позицией. `timeline` содержит их хронологическую проекцию. Повторные события сохраняются. Время не определяет причинность или порядок завершения вызовов.
+- Для времени используется валидный exact_time, затем _time. Поддерживаются ISO с Z или смещением, неотрицательные Unix-секунды до 10 цифр и 13-значные миллисекунды. Точность UTC до наносекунд. При равенстве используется исходная позиция, записи без корректной даты идут последними.
+- Скаляр и одинаковые значения массива приводятся к строке. Разные значения остаются массивом в порядке появления. Пустые строки и null не задают значение. Оригиналы доступны по ID. HTTP 100–599 распознаётся отдельно от returnCode. Конфликт не разрешается выбором первого кода.
+- Только точное совпадение единственного глобального ID подтверждает событие. `unverifiedEvents` хранит события без ID, `excludedEvents` — ссылки на противоречия. Они не влияют на подтверждённые группы, ошибки и API. Источник определяется индексом. PS10 и другие вызовы провайдера остаются наблюдениями ACE.
+- `apicTransactions` сохраняет метаданные каждого APIC-события. `api_ref` разбирается штатным parseApiReference. Перед обращением к Management в будущем потребуется отдельная проверка scope. `aceTransactions` группирует ссылки по однозначному ACE ID. `ungroupedEvents` не присоединяются к группе по имени сервиса. Пары вызовов и вычисленные задержки отсутствуют.
+- `errorEvents` ссылается на HTTP 4xx/5xx, конфликт статусов, ACE Error, is_error, явные коды и сообщения ошибок. Это наблюдения без классификации. `latency` указывает на исходное поле события, единица известна только для duration_ms.
+- `correlationWarnings`, `normalizationWarnings` и `dataAvailability` отражают неопределённость, покрытие APIC/ACE, наличие метаданных API, времени и деталей. Отсутствие наблюдений не доказывает отсутствие вызовов. Только is_error=0 в error-details подтверждает намеренное исключение деталей.
+- `evidence.original(id)` и `evidence.parsed(id)` открывают доступ к чувствительным данным в памяти. Для JSON действуют ограничения в 32 уровня, 32 значения на событие, 256 КиБ на строку и 1 МиБ общего бюджета разбора. Вложенные строки, XML и невалидный JSON остаются непрозрачными. Содержимое evidence хранится в закрытых полях. Контекст тоже чувствителен. Не сериализуйте его в логи, REST или LLM. В журнал попадают только агрегаты, длительность и коды предупреждений.
