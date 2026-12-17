@@ -54,10 +54,11 @@ export function observeStatuses(fields: Record<StatusSource, Field>) {
     if (!original) return [];
     const provider = field === 'returnCode' || field === 'raw_return_code';
     // Don't count the projected alias as a second independent observation.
-    const derived = field === 'status' && (providerReturnCodes !== undefined ||
+    const derived = field === 'status' && (providerReturnCodes !== undefined || fields.raw_status_code !== undefined ||
       values(original).every(value => explicitValues.has(value)));
-    const semantics = provider ? 'PROVIDER' as const : derived ? 'DERIVED' as const : 'HTTP' as const;
-    return [{ field, original, semantics, ...httpStatus(original) }];
+    const semantics = field.startsWith('raw_') ? 'REGEX' as const : provider ? 'PROVIDER' as const : derived ? 'DERIVED' as const : 'HTTP' as const;
+    const parsed = httpStatus(original);
+    return [{ field, original, semantics, ...parsed, httpStatus: semantics === 'HTTP' ? parsed.httpStatus : undefined }];
   });
   const supported = observations.filter(o => o.semantics === 'HTTP');
   const http = httpStatus(normalizeField(...supported.map(o => o.original)));

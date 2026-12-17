@@ -1,3 +1,4 @@
+import { parseStructured } from './sanitization/structured-json.js';
 import { z } from 'zod';
 import { splunkSettings, type Config } from './config.js';
 import { ServiceError, transactionSearchWindow } from './contracts.js';
@@ -43,8 +44,15 @@ const invalid = () => new ServiceError('SPLUNK_INVALID_RESPONSE', 'Invalid Splun
 export function parseSplunkResponse(text: string, limit = eventLimit.parse(undefined)): SplunkResults {
   if (!eventLimit.safeParse(limit).success) throw new ServiceError('SPLUNK_CONFIG', 'Invalid Splunk event limit', 500);
   let json: unknown;
-  try { json = JSON.parse(text); }
+  try { json = parseStructured(text, false, 64, 262144); }
   catch { throw new ServiceError('SPLUNK_INVALID_JSON', 'Invalid Splunk JSON'); }
+  // Reject oversized arrays before the schema validator builds per-element issues.
+  if (json && typeof json === 'object') {
+    const { messages, results } = json as Record<string, unknown>;
+    if (Array.isArray(messages) && messages.length > 1024) throw invalid();
+    if (Array.isArray(results) && results.length > 1001)
+      throw new ServiceError('LOG_LIMIT_EXCEEDED', `More than ${limit} Splunk events`, 422);
+  }
   const parsed = envelope.safeParse(json);
   if (!parsed.success) throw invalid();
   const { messages, results, preview, init_offset, truncated, partial, isFinal, resultCount } = parsed.data;
@@ -61,6 +69,8 @@ export function parseSplunkResponse(text: string, limit = eventLimit.parse(undef
   if (resultCount !== undefined && Number(resultCount) !== results.length) throw incomplete();
   let counted = 0;
   const rows = results.map(value => {
+    if (value && typeof value === 'object' && Object.values(value).some(v => Array.isArray(v) && v.length > 4096))
+      throw invalid();
     const event = row.safeParse(value);
     if (!event.success) throw invalid();
     const { wp2_count, ...data } = event.data;

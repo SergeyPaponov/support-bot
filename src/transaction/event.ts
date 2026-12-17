@@ -70,7 +70,7 @@ export function normalizeEvent(row: SplunkRow, position: number, requested: stri
   for (const observation of http.statusObservations) {
     if (observation.semantics === 'DERIVED') continue;
     const errors = observation.statusCandidates.filter(code => code >= 400);
-    if (observation.semantics === 'PROVIDER') {
+    if (observation.semantics === 'PROVIDER' || observation.semantics === 'REGEX') {
       if (errors.length) indicator('POSSIBLE_HTTP_ERROR', observation.field, 'CANDIDATE');
       continue;
     }
@@ -79,8 +79,8 @@ export function normalizeEvent(row: SplunkRow, position: number, requested: stri
     if (errors.some(code => code >= 500)) indicator('HTTP_SERVER_ERROR', observation.field, certainty);
   }
   if (source === 'ACE' && values(logLevel).includes('Error')) indicator('ACE_ERROR_LOG_LEVEL', 'log_level');
-  if (values(flag).includes('1')) indicator('SPL_ERROR_FLAG', 'is_error');
-  if (values(field('error_code', 'errorCode')).some(v => v.trim())) indicator('EXPLICIT_ERROR_CODE', 'error_code');
+  if (values(flag).includes('1')) indicator('SPL_ERROR_FLAG', 'is_error', 'CANDIDATE');
+  if (values(field('error_code', 'errorCode')).some(v => v.trim())) indicator('EXPLICIT_ERROR_CODE', 'error_code', 'CANDIDATE');
   if (values(field('error_message', 'errorMessage')).some(v => v.trim())) indicator('EXPLICIT_ERROR_MESSAGE', 'error_message');
   const available = typeof row._raw === 'string' ? !!row._raw : row._raw?.some(Boolean);
   const detailAvailability: 'AVAILABLE' | 'MISSING' | 'OMITTED_BY_SEARCH_MODE' | 'UNKNOWN' = available ? 'AVAILABLE' : mode === 'full-details' || flag === '1' ? 'MISSING' :

@@ -1,3 +1,4 @@
+import { parseStructured } from '../sanitization/structured-json.js';
 import type { SplunkRow } from '../splunk.js';
 
 export const durationFields = ['latency_info', 'time_to_serve_request', 'processTime', 'duration_ms'] as const;
@@ -21,6 +22,12 @@ function bounded(text: string) {
 
 // Kept outside the serializable transaction. One original row per event.
 export class EvidenceStore {
+  #owner?: WeakRef<object>;
+  bind(context: object) {
+    if (this.#owner) throw new Error('Already bound');
+    this.#owner = new WeakRef(context);
+  }
+  belongsTo(context: object) { return this.#owner?.deref() === context; }
   #rows = new Map<string, SplunkRow>();
   #parsed = new Map<string, Metadata[]>();
   // Parsing is independent of transport size. Oversized values remain available as original evidence.
@@ -47,7 +54,7 @@ export class EvidenceStore {
       if (size > 262144 || size > this.#remaining || !bounded(text)) { warn('RAW_LIMIT'); continue; }
       this.#remaining -= size;
       try {
-        const value: unknown = JSON.parse(text);
+        const value = parseStructured(text, false, 32, 262144);
         if (!value || typeof value !== 'object' || Array.isArray(value)) warn('OPAQUE_RAW');
         else parsed.push(object(value));
       } catch { warn('OPAQUE_RAW'); }

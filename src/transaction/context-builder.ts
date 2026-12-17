@@ -78,8 +78,10 @@ export function buildTransactionContext(rows: SplunkResults, transactionId: stri
   getLogger()?.emit('info', 'TRANSACTION_NORMALIZED', { durationMs: performance.now() - start,
     eventCount: rows.length, apicCount: apic.length, aceCount: ace.length, groupCount: groups.size,
     errorCount: errorEvents.length, warningCount: warnings.length, warningCodes: [...new Set(warnings.map(w => w.code))] });
-  return { evidence, context: { transactionId, searchMode, events, timeline, apicTransactions, aceTransactions,
+  const context = { transactionId, searchMode, events, timeline, apicTransactions, aceTransactions,
     unknownSourceEvents: events.filter(e => e.source === 'UNKNOWN').map(e => e.id),
-    ungroupedEvents, unverifiedEvents, excludedEvents, errorEvents, correlationWarnings, normalizationWarnings, dataAvailability } };
+    ungroupedEvents, unverifiedEvents, excludedEvents, errorEvents, correlationWarnings, normalizationWarnings, dataAvailability };
+  evidence.bind(context);
+  return { evidence, context };
 }
 export type TransactionContext = ReturnType<typeof buildTransactionContext>['context'];
