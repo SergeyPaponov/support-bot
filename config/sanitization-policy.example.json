@@ -1,0 +1,33 @@
+{
+  "reviewOnly": "SYNTHETIC_NOT_APPROVED_FOR_PRODUCTION",
+  "version": 1,
+  "defaultAction": "exclude",
+  "limits": { "maxFieldChars": 4096, "maxDepth": 12, "maxNodes": 12000, "maxFindings": 200, "maxPatternChars": 512, "regexTimeoutMs": 100 },
+  "freeText": "exclude",
+  "rules": [],
+  "transactionRules": [
+    { "path": "/metadata", "action": "sanitize_nested", "format": "structure" },
+    { "path": "/metadata/method", "action": "allow", "format": "metadata", "values": ["POST"] },
+    { "path": "/metadata/service", "action": "allow", "format": "metadata", "values": ["SyntheticService"] },
+    { "path": "/metadata/step", "action": "allow", "format": "metadata", "values": ["FromProvider","Response"] },
+    { "path": "/raw", "action": "sanitize_nested", "format": "structure" },
+    { "path": "/raw/**/balance", "action": "exclude" },
+    { "path": "/raw/**/password", "action": "redact" },
+    { "path": "/raw/customerId", "action": "pseudonymize", "format": "json", "namespace": "CUSTOMER" },
+    { "path": "/raw/accountNumber", "action": "pseudonymize", "format": "json", "namespace": "ACCOUNT" },
+    { "path": "/raw/errorCode", "action": "allow", "format": "json", "values": ["DEMO001"] },
+    { "path": "/raw/errorMessage", "action": "sanitize_template", "format": "json",
+      "templateId": "ACCOUNT_NOT_FOUND", "template": "Account {account} was not found",
+      "parameters": [{"name":"account","action":"pseudonymize","namespace":"ACCOUNT"}] },
+    { "path": "/raw/response_body", "action": "sanitize_nested", "format": "json" },
+    { "path": "/raw/response_body/errorCode", "action": "allow", "format": "json", "values": ["DEMO002"] },
+    { "path": "/raw/xml_body", "action": "sanitize_nested", "format": "xml" },
+    { "path": "/raw/xml_body/Error", "action": "sanitize_nested", "source": "xml", "format": "structure" },
+    { "path": "/raw/xml_body/Error/code", "action": "allow", "format": "xml", "values": ["DEMO003"] },
+    { "path": "/raw/headers", "action": "sanitize_nested", "format": "headers" },
+    { "path": "/raw/headers/content-type", "action": "allow", "format": "headers", "values": ["application/json"] },
+    { "path": "/raw/uri", "action": "sanitize_nested", "format": "uri" },
+    { "path": "/raw/uri/query", "action": "sanitize_nested", "source": "uri", "format": "structure" },
+    { "path": "/raw/uri/query/currency", "action": "allow", "format": "uri", "values": ["USD","EUR"] }
+  ]
+}

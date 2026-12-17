@@ -1,3 +1,4 @@
+import { credentialField } from './credentials.js';
 const sensitiveKey = /authorization|cookie|password|passwd|secret|token|api[-_]?key|email|phone|credit.?card/i;
 export function redactText(value: string, secrets: string[]): string {
   let text = value;
@@ -10,6 +11,6 @@ export function redactText(value: string, secrets: string[]): string {
 export function redact(value: unknown, secrets: string[]): unknown {
   if (typeof value === 'string') return redactText(value, secrets);
   if (Array.isArray(value)) return value.map(v => redact(v, secrets));
-  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k,v]) => [k, sensitiveKey.test(k) ? '[REDACTED]' : redact(v, secrets)]));
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k,v]) => [k, credentialField(k) || sensitiveKey.test(k) ? '[REDACTED]' : redact(v, secrets)]));
   return value;
 }

@@ -3,7 +3,7 @@ import { currentApicTokens } from '../apic-auth.js';
 import { getLogger } from '../observability/context.js';
 import type { TransactionContext } from '../transaction/context-builder.js';
 import type { EvidenceStore } from '../transaction/evidence.js';
-import { policySchema, type Policy } from './policy.js';
+import { validatePolicy, type Policy } from './policy.js';
 import { Budget, type Limits } from './formats.js';
 import { Dispatcher, type Fact } from './transaction-policy.js';
 import { validateProjection, type SanitizedTransactionContext } from './safe-transaction.js';
@@ -18,12 +18,20 @@ type Result = { status: 'BLOCKED'; reason: 'LIMIT' | 'SAFETY_CHECK' } |
 function project(input: Input): SanitizedTransactionContext {
   const { context: c, evidence: store } = input;
   if (!store.belongsTo(c)) throw new Error();
-  if ((input.policy.transactionRules?.length ?? 0) > 128 || input.policy.rules.length > 256 ||
-      input.policy.transactionRules?.some(r => r.action === 'allow' && r.values.length > 64)) throw new RangeError();
-  const policy = policySchema.parse(input.policy);
+  const policy = validatePolicy(input.policy);
   const budget = new Budget(policy, input.limits);
   const secrets = [...new Set([...configuredSecrets(input.config), ...currentApicTokens(), ...input.tokens ?? []])];
   const dispatch = new Dispatcher(policy, budget, secrets, input.config.LOG_ADDITIONAL_SENSITIVE_FIELDS);
+  try {
+    return projectBound(c, store, dispatch, budget, policy, secrets);
+  } finally {
+    dispatch.clear();
+    secrets.length = 0;
+  }
+}
+
+function projectBound(c: TransactionContext, store: EvidenceStore, dispatch: Dispatcher, budget: Budget,
+  policy: Policy, secrets: string[]) {
   if (c.timeline.length + c.unverifiedEvents.length + c.excludedEvents.length > 1000) throw new RangeError();
   const confirmed = new Set(c.events.map(e => e.id));
   if (confirmed.size !== c.timeline.length || c.excludedEvents.some(id => confirmed.has(id))) throw new Error();
@@ -55,6 +63,8 @@ function project(input: Input): SanitizedTransactionContext {
     const row = store.original(event.id)!;
     const facts: Fact[] = [];
     const metadata = {
+      globalTransactionId: event.globalTransactionId, aceTransactionId: event.aceTransactionId,
+      transactionId: row.transaction_id, orgId: row.org_id, catalogId: row.catalog_id,
       errorCode: row.error_code, errorMessage: row.error_message, uri: row.uri_path, method: row.request_method ?? row.http_method,
       apiVersion: row.api_version, service: row.service, provider: row.provider, caller: row.caller,
       returnCode: row.returnCode, step: row.step,
@@ -69,17 +79,17 @@ function project(input: Input): SanitizedTransactionContext {
       }
       const raw = typeof row._raw === 'string' ? [row._raw] : row._raw ?? [];
       const parsed = store.parsed(event.id);
-      for (const text of raw) {
-        budget.bytes += Buffer.byteLength(text);
-        if (budget.bytes > budget.limits.inputBytes) break;
-      }
-      if (budget.bytes > budget.limits.inputBytes) dispatch.omit('LIMIT');
-      else if (raw.length !== parsed.length) {
+      for (const text of raw) budget.input(text);
+      if (raw.length !== parsed.length) {
         // Single XML, quoted JSON or restricted object only. Never retry invalid strict JSON.
         if (raw.length === 1 && /^\s*(?:<|"|\{\s*')/.test(raw[0]!)) {
           dispatch.collect(raw[0], '/raw', 'json', facts);
           processed++;
-        } else dispatch.omit('PARSE_FAILED');
+        } else {
+          dispatch.omit('PARSE_FAILED');
+          // Valid siblings of opaque raw parts still contribute to discovery, never to output.
+          for (const object of parsed) dispatch.collect(object,'/raw','json',facts,0,0,[],[],false);
+        }
       } else {
         for (const object of parsed) {
           dispatch.collect(object, '/raw', 'json', facts);
@@ -87,8 +97,9 @@ function project(input: Input): SanitizedTransactionContext {
         }
       }
     }
-    if (facts.length) evidence.push({ eventId: event.id, facts });
+    evidence.push({ eventId: event.id, facts });
   }
+  dispatch.enforce(new Map(evidence.map(e => [e.facts,e.eventId])));
   const report = {
     status: dispatch.codes.size ? 'SANITIZED_WITH_OMISSIONS' : 'SANITIZED',
     policyVersion: policy.version, events: timeline.length, evidence: processed,
@@ -100,8 +111,8 @@ function project(input: Input): SanitizedTransactionContext {
     apicTransactions: c.apicTransactions.map(a => a.eventId),
     aceTransactions: c.aceTransactions.map((g, i) => ({ groupRef: 'ace:' + (i + 1), eventIds: g.eventIds })),
     errorEvents: c.errorEvents.map(e => ({ eventId: e.eventId,
-      indicators: e.indicators.map(i => ({ type: i.type, certainty: i.certainty })) })),
-    dataAvailability: c.dataAvailability, evidence, sanitizationReport: report,
+      indicators: e.indicators.map(i => ({ type: i.type, field: i.field, certainty: i.certainty })) })),
+    dataAvailability: c.dataAvailability, evidence: evidence.filter(e => e.facts.length), sanitizationReport: report,
   }, dispatch, secrets);
 }
 

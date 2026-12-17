@@ -1,3 +1,4 @@
+import { credentialField } from '../credentials.js';
 import { isIP } from 'node:net';
 import { ERROR_DIAGNOSTICS, errorProperties, hasPrivateHttpBody, isErrorValue, omission, withoutPrivateBodyText } from './errors.js';
 
@@ -30,7 +31,7 @@ const requestFields = new Set(['request', 'config', 'requestOptions', 'requestIn
 export type MaskOptions = { secrets?: string[]; additionalFields?: string[]; includeStack?: boolean; urlDepth?: number; personalText?: boolean };
 export function isSensitiveField(key: string, additional: string[] = []) {
   const name = keyName(key);
-  return sensitive.has(name) || additional.some(field => keyName(field) === name);
+  return credentialField(key) || sensitive.has(name) || additional.some(field => keyName(field) === name);
 }
 const decode = (value: string) => { try { return decodeURIComponent(value.replaceAll('+', ' ')); } catch { return value; } };
 const fullUrl = /^(?:[a-z][a-z0-9+.-]*:)?\/\//i;

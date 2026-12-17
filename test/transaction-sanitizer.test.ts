@@ -16,10 +16,20 @@ const customer = '991234567';
 const account = '889999999';
 const config = { SPLUNK_TOKEN: secret, APIC_TOKEN_PASSWORD: 'PRIVATEPASS', LLM_API_KEY: 'PRIVATEKEY' };
 const nested = (path: string, format: 'auto'|'headers'|'uri'|'json'|'structure'|'xml' = 'auto'): TransactionRule =>
-  ({ action: 'sanitize_nested', path, format });
-const allow = (path: string, ...values: (string|number|boolean|null)[]): TransactionRule => ({ path, action: 'allow', values });
+  ({ action: 'sanitize_nested', path, format, source:
+    path === '/raw/Error' || path.startsWith('/raw/body/Error') ? 'xml' :
+    path.startsWith('/raw/uri/') ? 'uri' : path.startsWith('/raw/headers/') ? 'headers' : undefined });
+function origin(path: string) {
+  if (path.startsWith('/metadata/')) return 'metadata' as const;
+  if (path.startsWith('/latency/')) return 'latency' as const;
+  if (path.startsWith('/raw/headers/')) return 'headers' as const;
+  if (path.startsWith('/raw/uri/')) return 'uri' as const;
+  if (path.startsWith('/raw/Error/') || (path.startsWith('/raw/body/Error/') && !path.includes('/detail/'))) return 'xml' as const;
+  return 'json' as const;
+}
+const allow = (path: string, ...values: (string|number|boolean|null)[]): TransactionRule => ({ path, format:origin(path), action: 'allow', values });
 const pseudo = (path: string, namespace: 'CUSTOMER'|'ACCOUNT' = 'CUSTOMER'): TransactionRule =>
-  ({ action: 'pseudonymize', path, namespace });
+  ({ action: 'pseudonymize', format:origin(path), path, namespace });
 const rules = [
   nested('/raw'), nested('/raw/body'), nested('/raw/body/Error'), nested('/raw/body/Error/detail'),
   allow('/raw/body/Error/errorCode','GPE2246'), allow('/raw/body/Error/@kind','FAULT'),
@@ -99,7 +109,7 @@ test('E: one scoped customer reference in JSON, XML, URI and separate account na
   assert.equal(new Set(ids.map(f => f.value)).size, 1);
   assert.notEqual(first.values[0], first.values[1]);
   assert.notEqual(first.values[0], safe(rows).values[0]);
-  assert.equal(safe([row({ customerId: customer }),row({ customerId: account })], { mappings: 1 }).report.limits, 1);
+  assert.equal(sanitizeTransaction(prepare([row({ customerId: customer }),row({ customerId: account })], { mappings: 1 })).status, 'BLOCKED');
 });
 test('JSON arrays, nulls, empty containers and deny by default', () => {
   const rows = [row({ items: [{ status: 400 },{ status: null },{}, { status: '400' }], untrusted: 400 })];
@@ -121,7 +131,9 @@ test('escaped JSON layers, shared budgets, apostrophes and executable syntax rej
   const rows = [row({ body: JSON.stringify(JSON.stringify({ status: 400, token: 'private-secret' })) })];
   assert.deepEqual(safe(rows).values,[400]);
   assert.equal(safe(rows, { layers: 1 }).report.limits,1);
-  assert.deepEqual(safe([row({ body: String.raw`{'errorCode':'ERR1','note':'it\'s private-data'}` })]).values,['ERR1']);
+  const restricted = policySchema.parse({ ...policy, transactionRules: rules.map(r =>
+    r.path === '/raw/body/errorCode' ? { ...r, format:'restricted' } : r) });
+  assert.deepEqual(safe([row({ body: String.raw`{'errorCode':'ERR1','note':'it\'s private-data'}` })],{},restricted).values,['ERR1']);
   for (const body of ["{'errorCode':'ERR1','x':run()}","{errorCode:'ERR1'}","{'errorCode':()=>1}","{'errorCode':'ERR1',}"])
     assert.equal(safe([row({ body })]).facts.length,0);
 });
@@ -193,7 +205,9 @@ test('unknown, unverified and excluded events, multiple groups, private latency 
 test('RAW_LIMIT, input, string, depth, collection and node budgets omit complete units', () => {
   const rows = [row({ body: JSON.stringify({ status:400 }), private: 'x'.repeat(270000) })];
   assert.ok(safe(rows).report.warnings.includes('RAW_LIMIT'));
-  for (const limits of [{ inputBytes: 5 }, { chars: 5 }, { depth: 1 }, { collection: 1 }, { nodes: 2 }]) {
+  for (const limits of [{ inputBytes: 5 }, { nodes: 2 }])
+    assert.equal(sanitizeTransaction(prepare([row({ body:'{"status":400}' })],limits)).status,'BLOCKED');
+  for (const limits of [{ chars: 5 }, { depth: 1 }, { collection: 1 }]) {
     const out = safe([row({ body:'{"status":400}', unused: null })],limits);
     assert.equal(out.values.length,0);
     assert.ok(out.report.limits > 0);

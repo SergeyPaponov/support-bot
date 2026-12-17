@@ -1,3 +1,5 @@
+import { credentialField, normalizedKey } from '../credentials.js';
+import { templateFields, validTemplate } from './templates.js';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseStructured } from './structured-json.js';
@@ -11,14 +13,16 @@ const shape = z.object({
 const pathSchema = z.string().max(512).refine(s => s.startsWith('/') && !/~(?![01])/.test(s), 'Expected a JSON Pointer path, with optional * or ** segments');
 // Only literals can release data. Wildcards are reserved for terminal denials.
 const transactionPath = z.string().max(256).regex(/^\/(raw|metadata|latency)(?:\/(?:[@#]?[A-Za-z][A-Za-z0-9_.-]{0,63}|\[\]|\*\*?))*$/);
+export const evidenceFormat = z.enum(['json','restricted','xml','headers','uri','metadata','latency']);
 const transactionRule = z.discriminatedUnion('action', [
   z.object({ path: transactionPath, action: z.literal('exclude') }).strict(),
   z.object({ path: transactionPath, action: z.literal('redact') }).strict(),
-  z.object({ path: transactionPath, action: z.literal('pseudonymize'),
+  z.object({ path: transactionPath, format: evidenceFormat, action: z.literal('pseudonymize'),
     namespace: z.enum(['CUSTOMER','ACCOUNT','PERSON','TRANSACTION','REFERENCE']) }).strict(),
   z.object({ path: transactionPath, action: z.literal('sanitize_nested'),
-    format: z.enum(['auto','json','xml','headers','uri','structure']).default('auto') }).strict(),
-  z.object({ path: transactionPath, action: z.literal('allow'),
+    source: evidenceFormat.optional(), format: z.enum(['auto','json','xml','headers','uri','structure']).default('auto') }).strict(),
+  z.object({ path: transactionPath, format: evidenceFormat, action: z.literal('sanitize_template'), ...templateFields }).strict(),
+  z.object({ path: transactionPath, format: evidenceFormat, action: z.literal('allow'),
     values: z.array(z.union([z.string().min(1).max(96).regex(/^[A-Za-z0-9][A-Za-z0-9 ._+;=,:\/-]*$/),
       z.number().int().safe(), z.boolean(), z.null()])).min(1).max(64) }).strict(),
 ]);
@@ -30,6 +34,7 @@ export const policySchema = z.object({
     maxNodes: z.number().int().min(100).max(20000), maxFindings: z.number().int().min(1).max(500),
     maxPatternChars: z.number().int().min(1).max(1024), regexTimeoutMs: z.number().int().min(10).max(500),
   }).strict(),
+  reviewOnly: z.literal('SYNTHETIC_NOT_APPROVED_FOR_PRODUCTION').optional(),
   transactionRules: z.array(transactionRule).max(128).optional(),
   freeText: z.enum(['classify', 'exclude']),
   rules: z.array(z.object({
@@ -38,7 +43,13 @@ export const policySchema = z.object({
   }).strict()).max(256),
 }).strict().superRefine((p, ctx) => {
   const paths = new Set<string>();
+  const ids = new Set<string>();
   for (const r of p.transactionRules ?? []) {
+    if (r.action === 'sanitize_template') {
+      if (!validTemplate(r) || ids.has(r.templateId))
+        ctx.addIssue({ code: 'custom', message: 'Invalid or ambiguous template' });
+      ids.add(r.templateId);
+    }
     const key = r.path.toLowerCase();
     if (paths.has(key) || /\/(constructor|prototype|__proto__)(\/|$)/.test(key) ||
         (key.includes('*') && r.action !== 'redact' && r.action !== 'exclude'))
@@ -59,7 +70,9 @@ export type ShapeOptions = z.infer<typeof shape>;
 export const minimalShape: ShapeOptions = shape.parse({});
 export const pointerPart = (s: string) => s.replaceAll('~', '~0').replaceAll('/', '~1');
 export const childPath = (path: string, key: string) => `${path}/${pointerPart(key)}`;
-export const mandatoryKey = (key: string) => /authorization|cookie|password|passwd|secret|token|apikey|privatekey|credential|^(pin|cvv|cvc)$/i.test(key.replace(/[^a-z0-9]/gi, ''));
+// Retain the legacy Analytics deny floor even for non-standard composite names.
+export const mandatoryKey = (key: string) => credentialField(key) ||
+  /authorization|cookie|password|passwd|secret|token|apikey|privatekey|credential/.test(normalizedKey(key));
 export const protectedKey = (key: string) => mandatoryKey(key) || /account|iban|customer|email|phone|card|address|identifier|id$|number$|name|birth|ssn|passport|^pan$|^dob$/i.test(key);
 export const freeTextKey = (key: string) => /^(message|msg|error_message|error_description|description|stack|_raw)$/i.test(key);
 
@@ -86,7 +99,7 @@ export function loadPolicy(filename?: string): Policy {
   try {
     const text = readFileSync(filename ?? defaultFile, 'utf8');
     if (Buffer.byteLength(text) > 128000) throw new Error();
-    return policySchema.parse(parseStructured(text));
+    return validatePolicy(parseStructured(text));
   } catch { throw new Error('Invalid or unreadable sanitization policy'); }
 }
 
@@ -106,7 +119,53 @@ export function transactionRuleFor(policy: Policy, path: string): TransactionRul
       if (!matches(rule.path.toLowerCase().split('/').slice(1), parts)) continue;
       if (rule.action === 'exclude') return rule;
       selected = rule;
-    } else if (!selected && path === rule.path) selected = rule;
+    } else if (!selected && (path === rule.path ||
+        (rule.format === 'headers' && path.toLowerCase() === rule.path.toLowerCase()))) selected = rule;
   }
   return selected;
+}
+
+export function sourceFormat(path: string) {
+  return path.startsWith('/metadata') ? 'metadata' : path.startsWith('/latency') ? 'latency' : 'json';
+}
+
+export function acceptsTransition(rule: Extract<TransactionRule,{action:'sanitize_nested'}>,
+  source: z.infer<typeof evidenceFormat>, target: z.infer<typeof evidenceFormat>) {
+  if ((rule.source ?? sourceFormat(rule.path)) !== source) return false;
+  if (rule.format === 'structure') return target === source;
+  if (rule.format === 'auto') return target === source || ['json','restricted','xml'].includes(target);
+  return rule.format === target;
+}
+
+// Bound collections before Zod allocates per-element validation issues.
+export function validatePolicy(input: unknown): Policy {
+  const p = input as Policy;
+  if (p.rules.length > 256 || p.rules.some(r => (r.values?.length ?? 0) > 100) ||
+      (p.transactionRules?.length ?? 0) > 128 || p.transactionRules?.some(r =>
+        (r.action === 'allow' && r.values.length > 64) ||
+        (r.action === 'sanitize_template' && (r.parameters.length > 4 ||
+          r.parameters.some(param => param.action === 'allow' && param.values.length > 16)))))
+    throw new RangeError();
+  return policySchema.parse(input);
+}
+
+export function transactionPolicyReadiness(input: unknown): 'INVALID' | 'NOT_CONFIGURED' | 'CONFIGURED' {
+  try {
+    const p = validatePolicy(input);
+    for (const r of p.transactionRules ?? []) {
+      if (r.action === 'exclude' || r.action === 'redact' || r.action === 'sanitize_nested') continue;
+      const segments = r.path.slice(1).split('/');
+      if (segments.length < 2 || segments.some(credentialField) || transactionRuleFor(p, r.path) !== r) continue;
+      let target = r.format;
+      for (let i = segments.length - 1; i > 0; i--) {
+        const parent = transactionRuleFor(p, '/' + segments.slice(0,i).join('/'));
+        if (parent?.action !== 'sanitize_nested') break;
+        const source = parent.source ?? sourceFormat(parent.path);
+        if (!acceptsTransition(parent,source,target)) break;
+        if (i === 1 && source === sourceFormat(r.path)) return 'CONFIGURED';
+        target = source;
+      }
+    }
+    return 'NOT_CONFIGURED';
+  } catch { return 'INVALID'; }
 }
