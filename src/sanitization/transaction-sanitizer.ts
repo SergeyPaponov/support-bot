@@ -117,6 +117,13 @@ function projectBound(c: TransactionContext, store: EvidenceStore, dispatch: Dis
   }, dispatch, secrets);
 }
 
+// Only immutable projections issued by this sanitizer have verified fact receipts.
+// A structural copy cannot carry that provenance across a serialization boundary.
+const issued = new WeakSet<object>();
+export function isSanitizedTransaction(value: unknown): value is SanitizedTransactionContext {
+  return typeof value === 'object' && value !== null && issued.has(value);
+}
+
 export function sanitizeTransaction(input: Input): Result {
   const start = performance.now(), logger = getLogger();
   logger?.emit('info', 'SANITIZATION_STARTED', { policyVersion: 1 });
@@ -126,6 +133,7 @@ export function sanitizeTransaction(input: Input): Result {
     logger?.emit('info', 'SANITIZATION_FINISHED', { durationMs: performance.now() - start, status: report.status,
       eventCount: report.events, redactions: report.redacted, omissions: report.dropped,
       warningCodes: report.warnings, limits: report.limits, policyVersion: report.policyVersion });
+    issued.add(context);
     return { status: report.status, context };
   } catch (error) {
     const reason = error instanceof RangeError ? 'LIMIT' : 'SAFETY_CHECK';
