@@ -11,7 +11,7 @@ const limitation = z.enum(['NO_CONFIRMED_EVENTS','NO_APIC','NO_ACE','UNKNOWN_SOU
   'UNVERIFIED_EVENTS','CORRELATION_CONFLICT','UNCERTAIN_GROUPING','MISSING_PROVIDER_RESPONSE',
   'MISSING_ACE_RESPONSE','MISSING_PROVIDER_REQUEST','MISSING_ACE_REQUEST','MISSING_DETAILS',
   'MISSING_TIMESTAMPS','SEARCH_INCOMPLETE','UPSTREAM_UNVERIFIED','CONFLICTING_STATUS','CANDIDATE_ONLY',
-  'DETAILS_WITHHELD','NO_APPROVED_DIAGNOSIS','POSSIBLE_PROPAGATION','MULTIPLE_CLASSIFICATIONS']);
+  'DETAILS_WITHHELD','NO_APPROVED_DIAGNOSIS','POSSIBLE_PROPAGATION','MULTIPLE_CLASSIFICATIONS','CONFLICTING_CONTRACT_RELEVANCE']);
 export type Limitation = z.infer<typeof limitation>;
 const reason = z.enum(['HTTP_ERROR','HTTP_SUCCESS','ACE_ERROR_LEVEL','ERROR_MESSAGE_PRESENT',
   'CANDIDATE_INDICATOR','REGEX_STATUS','PROVIDER_RETURN_CODE','POSSIBLE_PROPAGATION','CONFLICTING_STATUS','APPROVED_CODE','APPROVED_TEMPLATE']);
@@ -30,7 +30,7 @@ const diagnosis = z.strictObject({
   eventId, category:z.enum(categories), categoryConfidence:confidence,
   observedLocation:observation.shape.location, observedLocationConfidence:confidence,
   suspectedOrigin:origin, alternatives:z.array(origin).max(3), rootCauseConfidence:confidence,
-  contractRelevant:z.boolean(), factIndex:z.number().int().nonnegative().max(19999).optional(),
+  contractRelevant:z.boolean().nullable(), factIndex:z.number().int().nonnegative().max(19999).optional(),
   reasonCode:reason, strongest:z.boolean(),
 });
 export type Diagnosis = z.infer<typeof diagnosis>;
@@ -48,7 +48,7 @@ export const planSchema = z.strictObject({
   swagger:z.enum(['REQUIRED','OPTIONAL','NOT_REQUIRED']),
   apiIdentity:classificationSchema.shape.apiIdentity,
   reasonCodes:z.array(z.enum(['DIRECT_CONTRACT_FAILURE','POSSIBLE_CONTRACT_RELEVANCE',
-    'NO_CONTRACT_SIGNAL','MULTIPLE_STRATEGIES','NO_CONFIRMED_FAILURE','API_IDENTITY_UNRESOLVED'])).min(1).max(6),
+    'NO_CONTRACT_SIGNAL','CONTRACT_RELEVANCE_UNKNOWN','NON_CONTRACT_FAILURE','MULTIPLE_STRATEGIES','NO_CONFIRMED_FAILURE','API_IDENTITY_UNRESOLVED'])).min(1).max(6),
 });
 export type AnalysisPlan = z.infer<typeof planSchema>;
 export const resultSchema = classificationSchema.extend({analysisPlan:planSchema});

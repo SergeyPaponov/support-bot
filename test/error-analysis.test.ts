@@ -20,10 +20,10 @@ const apic = (status_code:number,code?:string):SplunkRow => ({index:'api',status
   _raw:JSON.stringify(code ? {errorCode:'DEMO_'+code} : {})});
 const ace = (step:string,status?:number,code?:string,group='groupA'):SplunkRow =>
   ({...apic(status ?? 200,code),status_code:status,index:'ace',step,ace_transaction_id:group});
-function context(rows:SplunkRow[]) {
+function context(rows:SplunkRow[], selectedPolicy = policy) {
   const input = buildTransactionContext(rows.map(row=>({global_transaction_id:'synthetic',...row})),
     'synthetic',{SPLUNK_INDEX_APIC:'api',SPLUNK_INDEX_ACE:'ace'});
-  const result = sanitizeTransaction({...input,config:{},policy});
+  const result = sanitizeTransaction({...input,config:{},policy:selectedPolicy});
   if (result.status === 'BLOCKED') assert.fail(result.reason);
   return result.context;
 }
@@ -105,12 +105,13 @@ test('7. conflicting and candidate statuses never become confirmed errors',()=>{
   assert.equal(mixed.diagnoses[0]?.categoryConfidence,'LOW');
   assert.equal(mixed.analysisPlan.swagger,'OPTIONAL');
 });
-test('8. APIC alone does not establish pre-ACE rejection or Swagger need',()=>{
+test('8. APIC 400 alone leaves origin and contract relevance uncertain',()=>{
   const r = check(apic(400));
   assert.equal(r.diagnoses[0]?.observedLocation,'APIC');
   assert.equal(r.diagnoses[0]?.category,'UNKNOWN');
   assert.ok(r.limitations.includes('NO_ACE'));
-  assert.equal(r.analysisPlan.swagger,'NOT_REQUIRED');
+  assert.equal(r.analysisPlan.swagger,'OPTIONAL');
+  assert.ok(r.analysisPlan.reasonCodes.includes('CONTRACT_RELEVANCE_UNKNOWN'));
 });
 test('9. independent ACE groups retain distinct diagnoses and never complete each other',()=>{
   const r = check(ace('ToProvider',500,'CONNECT'),ace('FromProvider',500,'PROVIDER','groupB'));
@@ -131,7 +132,8 @@ test('11. incomplete discovery uses metadata only',()=>{
   assert.equal(r.metadataOnly,true);
   assert.ok(r.limitations.includes('DETAILS_WITHHELD'));
   assert.equal(r.diagnoses[0]?.category,'UNKNOWN');
-  assert.equal(r.analysisPlan.swagger,'NOT_REQUIRED');
+  assert.equal(r.analysisPlan.swagger,'OPTIONAL');
+  assert.ok(r.analysisPlan.reasonCodes.includes('CONTRACT_RELEVANCE_UNKNOWN'));
 });
 test('12. intentional omissions preserve normal analysis',()=>{
   const r = check({index:'api',status_code:200,is_error:0},ace('Response',400,'REJECT'));
@@ -182,4 +184,94 @@ test('only compatible repeated HTTP errors carry the possible propagation marker
   const r = check(apic(500),ace('Response',500),ace('Response',400,undefined,'groupB'));
   assert.deepEqual(r.observations.map(o=>o.reasonCodes.includes('POSSIBLE_PROPAGATION')),[true,true,false]);
   assert.ok(r.diagnoses.every(d=>d.category==='UNKNOWN'));
+});
+
+const nestedPolicy = policySchema.parse({...policy,transactionRules:[
+  ...policy.transactionRules!,
+  {path:'/raw/response_body',action:'sanitize_nested',format:'json'},
+  {path:'/raw/response_body/error',action:'sanitize_nested',format:'structure'},
+  {path:'/raw/response_body/error/code',action:'allow',format:'json',values:['DEMO_UNMAPPED']},
+]});
+const nestedRule = {source:'APIC',eventType:'APIC_TRANSACTION',path:'/raw/response_body/error/code',
+  format:'json',code:'DEMO_UNMAPPED',category:'REQUEST_VALIDATION',contractRelevant:true};
+const aceRule = {...nestedRule,source:'ACE',eventType:'ACE_RESPONSE',path:'/raw/errorCode',
+  category:'BUSINESS_REJECTION',contractRelevant:false};
+const templateRule = {source:'ACE',eventType:'ACE_RESPONSE',path:'/raw/message',format:'json',
+  templateId:'DEMO_REJECTION',category:'CONNECTIVITY',contractRelevant:false};
+const nestedRow = {...apic(400),_raw:JSON.stringify({response_body:JSON.stringify({error:{code:'DEMO_UNMAPPED'}})})};
+
+test('registry matches approved nested APIC evidence and scopes the same code by event and path',()=>{
+  const c = context([nestedRow,apic(400,'UNMAPPED'),ace('Response',400,'UNMAPPED'),
+    ace('FromProvider',500,'UNMAPPED'),{...ace('Response',400),_raw:nestedRow._raw}],nestedPolicy);
+  const rules = [nestedRule,aceRule];
+  const r = analyzeTransaction(c,rules);
+  assert.deepEqual(r.diagnoses.map(d=>d.category),['REQUEST_VALIDATION','UNKNOWN','BUSINESS_REJECTION','UNKNOWN','UNKNOWN']);
+  assert.equal(r.analysisPlan.swagger,'REQUIRED');
+  assert.deepEqual(analyzeTransaction(c,[...rules].reverse()),r);
+  assert.equal(analyzeTransaction(c,[{...nestedRule,format:'xml'}]).diagnoses[0]?.category,'UNKNOWN');
+  assert.equal(analyzeTransaction(c,[]).diagnoses[0]?.category,'UNKNOWN');
+  assert.equal(analyzeTransaction(context([apic(400,'VALIDATION')]),[]).diagnoses[0]?.category,'UNKNOWN');
+});
+test('ACE approved template ID matches independently of the rendered text and code rules',()=>{
+  const c = context([{...ace('Response',500),_raw:'{"message":"Synthetic rejection"}'}]);
+  const r = analyzeTransaction(c,[templateRule]);
+  assert.equal(r.diagnoses[0]?.reasonCode,'APPROVED_TEMPLATE');
+  assert.equal(r.diagnoses[0]?.category,'CONNECTIVITY');
+  assert.equal(r.analysisPlan.swagger,'NOT_REQUIRED');
+  assert.ok(r.analysisPlan.reasonCodes.includes('NON_CONTRACT_FAILURE'));
+  assert.equal(analyzeTransaction(c,[{...templateRule,templateId:'OTHER'}]).diagnoses[0]?.category,'UNKNOWN');
+  assert.equal(analyzeTransaction(c,[{...aceRule,path:'/raw/message',code:'DEMO_REJECTION'}]).diagnoses[0]?.category,'UNKNOWN');
+});
+test('invalid, ambiguous, duplicate and oversized diagnostic configurations fail closed',()=>{
+  const c = context([nestedRow],nestedPolicy);
+  for (const invalid of [null,{},Array(129).fill(nestedRule),[nestedRule,nestedRule],
+    [nestedRule,{...nestedRule,category:'TIMEOUT'}],[nestedRule,{...nestedRule,contractRelevant:false}],
+    ...[{source:'ACE'},{eventType:'ACE_RESPONSE'},{path:'/raw/*'},{format:'unknown'},{category:'UNKNOWN'},
+      {contractRelevant:'false'},{code:'.*'},{code:'x'.repeat(65)},{templateId:'OTHER'},{regex:'*'}]
+      .map(patch=>[{...nestedRule,...patch}])]) {
+    assert.throws(()=>analyzeTransaction(c,invalid),TypeError);
+  }
+});
+test('registry cannot grant denied paths, recover withheld evidence or accept a forged context',()=>{
+  const denied = context([nestedRow]);
+  const withheld = context([nestedRow,{index:'ace',_raw:'PRIVATE malformed'}],nestedPolicy);
+  for (const c of [denied,withheld]) {
+    const r = analyzeTransaction(c,[nestedRule]);
+    assert.equal(r.diagnoses[0]?.category,'UNKNOWN');
+    assert.equal(r.diagnoses[0]?.factIndex,undefined);
+    assert.equal(r.analysisPlan.swagger,'OPTIONAL');
+    assert.throws(()=>analyzeTransaction({...c},[nestedRule]),TypeError);
+  }
+});
+test('unknown relevance is distinct from a supported non-contract failure and preserves identity ambiguity',()=>{
+  const c = context([{...nestedRow,api_name:['x','y']}],nestedPolicy);
+  const r = analyzeTransaction(c,[{...nestedRule,code:'OTHER'}]);
+  assert.equal(r.diagnoses[0]?.contractRelevant,null);
+  assert.equal(r.analysisPlan.swagger,'OPTIONAL');
+  assert.equal(r.analysisPlan.apiIdentity,'AMBIGUOUS');
+  assert.ok(r.analysisPlan.reasonCodes.includes('API_IDENTITY_UNRESOLVED'));
+  for (const category of ['BUSINESS_REJECTION','TIMEOUT','CONNECTIVITY']) {
+    const known = analyzeTransaction(c,[{...nestedRule,category,contractRelevant:false}]);
+    assert.equal(known.diagnoses[0]?.contractRelevant,false);
+    assert.equal(known.analysisPlan.swagger,'NOT_REQUIRED');
+    assert.ok(known.analysisPlan.reasonCodes.includes('NON_CONTRACT_FAILURE'));
+  }
+  assert.equal(analyzeTransaction(c,[{...nestedRule,category:'TRANSFORMATION_OR_MAPPING'}]).analysisPlan.swagger,'OPTIONAL');
+  assert.equal(check(apic(415)).analysisPlan.swagger,'OPTIONAL');
+  assert.equal(check(apic(503)).analysisPlan.swagger,'NOT_REQUIRED');
+});
+test('conflicting observations reduce certainty without discarding configured evidence',()=>{
+  const c = context([{...nestedRow,raw_status_code:200}],nestedPolicy);
+  const r = analyzeTransaction(c,[nestedRule]);
+  assert.equal(r.diagnoses[0]?.categoryConfidence,'LOW');
+  assert.equal(r.analysisPlan.swagger,'OPTIONAL');
+  assert.ok(r.limitations.includes('CONFLICTING_STATUS'));
+});
+test('opposing relevance signals for the same category cannot force Swagger',()=>{
+  const c = context([{...nestedRow,_raw:JSON.stringify({...JSON.parse(nestedRow._raw as string),errorCode:'DEMO_UNMAPPED'})}],nestedPolicy);
+  const rules = [nestedRule,{...nestedRule,path:'/raw/errorCode',contractRelevant:false}];
+  const r = analyzeTransaction(c,rules);
+  assert.equal(r.analysisPlan.swagger,'OPTIONAL');
+  assert.ok(r.limitations.includes('CONFLICTING_CONTRACT_RELEVANCE'));
+  assert.deepEqual(analyzeTransaction(c,rules.reverse()),r);
 });

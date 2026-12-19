@@ -1,29 +1,12 @@
 import type { SanitizedTransactionContext } from '../sanitization/safe-transaction.js';
 import { isSanitizedTransaction } from '../sanitization/transaction-sanitizer.js';
+import { diagnosticMatcher } from './diagnostic-rules.js';
 import { planAnalysis } from './analysis-planner.js';
 import { resultSchema, type AnalysisResult, type Category, type Classification, type Diagnosis,
   type Limitation, type Reason } from './contracts.js';
 
 type Context = SanitizedTransactionContext;
 type Event = Context['timeline'][number];
-type Fact = Context['evidence'][number]['facts'][number];
-type Specific = Exclude<Category,'UNKNOWN'>;
-
-// Synthetic vocabulary only. Approval of a value on a different path is not a diagnostic rule.
-const codes = new Map<string, Specific>([
-  ['DEMO_VALIDATION','REQUEST_VALIDATION'], ['DEMO_FORMAT','REQUEST_FORMAT'],
-  ['DEMO_AUTHN','AUTHENTICATION'], ['DEMO_AUTHZ','AUTHORIZATION'], ['DEMO_THROTTLE','RATE_LIMIT'],
-  ['DEMO_ROUTE','ROUTING'], ['DEMO_REJECT','BUSINESS_REJECTION'], ['DEMO_MAPPING','TRANSFORMATION_OR_MAPPING'],
-  ['DEMO_CONTRACT_MAPPING','TRANSFORMATION_OR_MAPPING'], ['DEMO_CONNECT','CONNECTIVITY'],
-  ['DEMO_TIMEOUT','TIMEOUT'], ['DEMO_PROVIDER','PROVIDER_ERROR'], ['DEMO_INTERNAL','INTERNAL_TECHNICAL_ERROR'],
-]);
-
-function match(f: Fact): Specific | undefined {
-  if (f.format !== 'json') return;
-  if (f.templateId) return f.path === '/raw/message' && f.templateId === 'DEMO_REJECTION' ? 'BUSINESS_REJECTION' : undefined;
-  if (f.path === '/raw/errorCode' && typeof f.value === 'string') return codes.get(f.value);
-}
-
 function hypothesis(category: Category, e: Event, consistent: boolean): Pick<Diagnosis,
   'suspectedOrigin'|'alternatives'|'rootCauseConfidence'> {
   const unknown = {suspectedOrigin:'UNKNOWN', rootCauseConfidence:'LOW'} as const;
@@ -50,8 +33,9 @@ function inspectGroup(events: Event[], limits: Set<Limitation>) {
   if (!request && count('ACE_RESPONSE')) limits.add('MISSING_ACE_REQUEST');
 }
 
-export function classifyTransaction(c: Context): Classification {
+export function classifyTransaction(c: Context, rules?: unknown): Classification {
   if (!isSanitizedTransaction(c)) throw new TypeError('Expected an issued sanitized transaction');
+  const match = diagnosticMatcher(rules);
   const a = c.dataAvailability;
   const metadataOnly = c.sanitizationReport.detailsWithheld || c.sanitizationReport.discovery === 'INCOMPLETE';
   const limits = new Set<Limitation>();
@@ -132,15 +116,22 @@ export function classifyTransaction(c: Context): Classification {
       else if (i.type === 'ACE_ERROR_LOG_LEVEL') reasons.add('ACE_ERROR_LEVEL');
       else if (i.type === 'EXPLICIT_ERROR_MESSAGE') reasons.add('ERROR_MESSAGE_PRESENT');
     }
+    let relevanceConflict = false;
     const matches = new Map<Category,Pick<Diagnosis,'factIndex'|'contractRelevant'|'reasonCode'>>();
     for (const [factIndex,f] of (evidence.get(eventId) ?? []).entries()) {
-      const category = match(f);
-      if (!category) continue;
+      const rule = match(e,f);
+      if (!rule) continue;
+      const {category,contractRelevant} = rule;
       const reasonCode = f.templateId ? 'APPROVED_TEMPLATE' : 'APPROVED_CODE';
       reasons.add(reasonCode);
-      const contractRelevant = category === 'REQUEST_VALIDATION' || category === 'REQUEST_FORMAT' ||
-        f.value === 'DEMO_CONTRACT_MAPPING';
-      if (!matches.has(category) || contractRelevant) matches.set(category,{factIndex,reasonCode,contractRelevant});
+      const previous = matches.get(category);
+      if (previous && previous.contractRelevant !== contractRelevant) {
+        relevanceConflict = true;
+        limits.add('CONFLICTING_CONTRACT_RELEVANCE');
+      }
+      // Keep the relevant fact as the reference, but conflicting signals cannot require Swagger.
+      if (!previous || (contractRelevant && !previous.contractRelevant))
+        matches.set(category,{factIndex,reasonCode,contractRelevant});
     }
     observations.push({eventId,groupRef,eventType,location,statusCertainty:e.certainty,httpStatus,
       durationMs:e.latency.find(l=>l.interpretation === 'NORMALIZED')?.durationMs,reasonCodes:[...reasons]});
@@ -151,9 +142,9 @@ export function classifyTransaction(c: Context): Classification {
         if (reasons.has('CANDIDATE_INDICATOR') || e.certainty === 'CANDIDATE') limits.add('CANDIDATE_ONLY');
         continue;
       }
-      matches.set('UNKNOWN',{reasonCode,contractRelevant:false});
+      matches.set('UNKNOWN',{reasonCode,contractRelevant:null});
     }
-    const consistent = !conflict && matches.size === 1;
+    const consistent = !conflict && !relevanceConflict && matches.size === 1;
     for (const [category,ref] of matches) {
       const direct = category !== 'UNKNOWN';
       const rank = (direct ? 6 : ref.reasonCode === 'ACE_ERROR_LEVEL' ? 4 : ref.reasonCode === 'HTTP_ERROR' ? 3 : 2)
@@ -178,7 +169,7 @@ export function classifyTransaction(c: Context): Classification {
   return {outcome,metadataOnly,apiIdentity:a.apiIdentity,observations,diagnoses,limitations:[...limits]};
 }
 
-export function analyzeTransaction(context: Context): AnalysisResult {
-  const classification = classifyTransaction(context);
+export function analyzeTransaction(context: Context, rules?: unknown): AnalysisResult {
+  const classification = classifyTransaction(context,rules);
   return resultSchema.parse({...classification,analysisPlan:planAnalysis(classification)});
 }

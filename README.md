@@ -542,7 +542,21 @@ FAILURE_OBSERVED фиксирует наблюдение ошибки. NO_ERROR_
 
 ### Синтетические правила и Swagger
 
-Правила используют только утверждённые JSON-факты по точному пути `/raw/errorCode` с префиксом `DEMO_` и идентификатор шаблона `DEMO_REJECTION` на `/raw/message`. Текст не сканируется на ключевые слова. Примеры разрешений находятся только в тестах. Рабочая политика не расширена.
+Второй аргумент `analyzeTransaction(context, rules)` или `classifyTransaction(context, rules)` принимает доверенную конфигурацию из приложения. Она полностью заменяет демонстрационные правила. Пустой массив отключает сопоставления. Не передавайте настройки из событий или пользовательских сообщений.
+
+Пример синтетического набора для вложенного тела APIC и ответа ACE
+
+```json
+[
+  {"source":"APIC","eventType":"APIC_TRANSACTION","path":"/raw/response_body/error/code","format":"json","code":"DEMO_X","category":"REQUEST_VALIDATION","contractRelevant":true},
+  {"source":"ACE","eventType":"ACE_RESPONSE","path":"/raw/errorCode","format":"json","code":"DEMO_X","category":"BUSINESS_REJECTION","contractRelevant":false},
+  {"source":"ACE","eventType":"PROVIDER_RESPONSE","path":"/raw/message","format":"json","templateId":"DEMO_LINK_DOWN","category":"CONNECTIVITY","contractRelevant":false}
+]
+```
+
+Реестр проверяет до 128 правил. Источник, тип события, путь до 256 символов и формат должны совпасть точно. Селектор содержит либо code (строковый идентификатор до 64 символов или безопасное целое число), либо templateId (до 48 символов). Число и строка различаются. Повтор селектора, неизвестные поля, несовместимый источник и тип события отклоняют весь набор. Конфликт признаков применимости контракта для одной категории в событии снижает уверенность и даёт OPTIONAL. Реестр работает только с уже разрешёнными фактами WP4.2 и не может разрешить новый путь или открыть скрытые детали.
+
+Без второго аргумента действуют синтетические правила совместимости. Они используют только утверждённые JSON-факты по точному пути `/raw/errorCode` с префиксом `DEMO_` и идентификатор шаблона `DEMO_REJECTION` на `/raw/message`. Текст не сканируется на ключевые слова. Примеры разрешений находятся только в тестах. Рабочая политика не расширена.
 
 | Суффикс синтетического кода | Категория | Стратегия | Swagger |
 |---|---|---|---|
@@ -552,7 +566,10 @@ FAILURE_OBSERVED фиксирует наблюдение ошибки. NO_ERROR_
 | ROUTE, PROVIDER | ROUTING, PROVIDER_ERROR | INTEGRATION_ANALYSIS | NOT_REQUIRED |
 | MAPPING, CONTRACT_MAPPING | TRANSFORMATION_OR_MAPPING | INTEGRATION_ANALYSIS | OPTIONAL только для CONTRACT_MAPPING |
 | CONNECT, TIMEOUT | CONNECTIVITY, TIMEOUT | INFRASTRUCTURE_ANALYSIS | NOT_REQUIRED |
-| INTERNAL или ошибка без сопоставления | INTERNAL_TECHNICAL_ERROR или UNKNOWN | GENERAL_ERROR_ANALYSIS | NOT_REQUIRED |
+| INTERNAL | INTERNAL_TECHNICAL_ERROR | GENERAL_ERROR_ANALYSIS | NOT_REQUIRED |
+| Ошибка без сопоставления | UNKNOWN | GENERAL_ERROR_ANALYSIS | OPTIONAL при возможной связи с контрактом |
+
+В диагнозе contractRelevant=false означает явное отсутствие связи по правилу, null — неизвестную связь. Для необъяснённых подтверждённых HTTP 400, 405, 406, 415 и 422 на APIC или ACE спецификация может уточнить формат запроса, метод или тип содержимого. План предлагает OPTIONAL. Исключение составляет возможное повторение на APIC того же статуса, что у уверенно классифицированного неконтрактного сбоя в группе ACE. При отсутствии подходящего сигнала план может вернуть NOT_REQUIRED с CONTRACT_RELEVANCE_UNKNOWN. Для уверенно установленного неконтрактного сбоя используется NON_CONTRACT_FAILURE. REQUIRED требует явного признака связи и уверенного диагноза валидации или формата.
 
 `planAnalysis` получает классификацию. Если конкретные диагнозы требуют разных стратегий, выбирается GENERAL_ERROR_ANALYSIS. Для Swagger приоритет имеет REQUIRED, далее OPTIONAL. При отсутствии наблюдаемых ошибок план возвращает INSUFFICIENT_EVIDENCE. В плане сохраняются apiIdentity и основания решения. При неоднозначной или отсутствующей идентичности API её потребуется уточнить до загрузки. Движок не выбирает API по догадке.
 
