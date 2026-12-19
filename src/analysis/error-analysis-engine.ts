@@ -1,11 +1,12 @@
 import type { SanitizedTransactionContext } from '../sanitization/safe-transaction.js';
 import { isSanitizedTransaction } from '../sanitization/transaction-sanitizer.js';
+import { isInternal, type InternalView } from './internal-context.js';
 import { diagnosticMatcher } from './diagnostic-rules.js';
 import { planAnalysis } from './analysis-planner.js';
 import { resultSchema, type AnalysisResult, type Category, type Classification, type Diagnosis,
   type Limitation, type Reason } from './contracts.js';
 
-type Context = SanitizedTransactionContext;
+type Context = SanitizedTransactionContext | InternalView;
 type Event = Context['timeline'][number];
 function hypothesis(category: Category, e: Event, consistent: boolean): Pick<Diagnosis,
   'suspectedOrigin'|'alternatives'|'rootCauseConfidence'> {
@@ -34,11 +35,13 @@ function inspectGroup(events: Event[], limits: Set<Limitation>) {
 }
 
 export function classifyTransaction(c: Context, rules?: unknown): Classification {
-  if (!isSanitizedTransaction(c)) throw new TypeError('Expected an issued sanitized transaction');
+  if (!isSanitizedTransaction(c) && !isInternal(c)) throw new TypeError('Expected an issued transaction');
   const match = diagnosticMatcher(rules);
   const a = c.dataAvailability;
-  const metadataOnly = c.sanitizationReport.detailsWithheld || c.sanitizationReport.discovery === 'INCOMPLETE';
+  const metadataOnly = isSanitizedTransaction(c) &&
+    (c.sanitizationReport.detailsWithheld || c.sanitizationReport.discovery === 'INCOMPLETE');
   const limits = new Set<Limitation>();
+  if (isInternal(c) && c.partial) limits.add('LOCAL_DETAILS_INCOMPLETE');
   if (!c.timeline.length) limits.add('NO_CONFIRMED_EVENTS');
   if (!a.apic) limits.add('NO_APIC');
   if (!a.ace) limits.add('NO_ACE');

@@ -50,5 +50,18 @@ export class Registry {
     }
     return false;
   }
+  containsProtected(text:string) {
+    const tokens = new Set(text.split(/[^a-zA-Z0-9]+/));
+    for (const [value,kind] of this.#entries) {
+      const bytes = Buffer.from(value);
+      const variants = new Set([value, JSON.stringify(value).slice(1,-1), encodeURIComponent(value),
+        bytes.toString('base64'), bytes.toString('base64url'), bytes.toString('hex')]);
+      for (const v of variants) {
+        this.budget.charge(text.length + v.length);
+        if (kind === 'configured' || v.length >= 4 ? text.includes(v) : tokens.has(v)) return true;
+      }
+    }
+    return false;
+  }
   clear() { this.#entries.clear(); this.#bytes = 0; }
 }

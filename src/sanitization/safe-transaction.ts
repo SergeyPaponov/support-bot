@@ -57,6 +57,10 @@ const schema = z.object({
     templatesMatched: integer, templatesRejected: integer, pseudonymized: integer, failures: integer, limits: integer, unsupported: integer, warnings: z.array(z.enum(warnings)),
   }).strict(),
 }).strict().brand<'SanitizedTransaction'>();
+// Shared structural checks only. This schema confers no disclosure authority.
+export const diagnosticMetadata = schema.pick({
+  timeline:true, aceTransactions:true, errorEvents:true, dataAvailability:true,
+});
 type Immutable<T> = T extends object ? { readonly [K in keyof T]: Immutable<T[K]> } : T;
 export type SanitizedTransactionContext = Immutable<z.infer<typeof schema>>;
 function freeze(value: unknown) {

@@ -15,7 +15,9 @@ type Input = {
 type Result = { status: 'BLOCKED'; reason: 'LIMIT' | 'SAFETY_CHECK' } |
   { status: 'SANITIZED' | 'SANITIZED_WITH_OMISSIONS'; context: SanitizedTransactionContext };
 
-function project(input: Input): SanitizedTransactionContext {
+// The final gate runs synchronously while the original two-pass registry is still live.
+export function withDisclosure<T>(input: Input,
+  use: (context: SanitizedTransactionContext, check: (text:string)=>void) => T): T {
   const { context: c, evidence: store } = input;
   if (!store.belongsTo(c)) throw new Error();
   const policy = validatePolicy(input.policy);
@@ -23,7 +25,13 @@ function project(input: Input): SanitizedTransactionContext {
   const secrets = [...new Set([...configuredSecrets(input.config), ...currentApicTokens(), ...input.tokens ?? []])];
   const dispatch = new Dispatcher(policy, budget, secrets, input.config.LOG_ADDITIONAL_SENSITIVE_FIELDS);
   try {
-    return projectBound(c, store, dispatch, budget, policy, secrets);
+    const safe = projectBound(c, store, dispatch, budget, policy, secrets);
+    let active = true;
+    try {
+      return use(safe, text => {
+        if (!active || dispatch.containsProtected(text)) throw new Error('Disclosure blocked');
+      });
+    } finally { active = false; }
   } finally {
     dispatch.clear();
     secrets.length = 0;
@@ -128,7 +136,7 @@ export function sanitizeTransaction(input: Input): Result {
   const start = performance.now(), logger = getLogger();
   logger?.emit('info', 'SANITIZATION_STARTED', { policyVersion: 1 });
   try {
-    const context = project(input);
+    const context = withDisclosure(input, safe => safe);
     const report = context.sanitizationReport;
     logger?.emit('info', 'SANITIZATION_FINISHED', { durationMs: performance.now() - start, status: report.status,
       eventCount: report.events, redactions: report.redacted, omissions: report.dropped,

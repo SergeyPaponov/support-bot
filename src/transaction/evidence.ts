@@ -23,6 +23,18 @@ function bounded(text: string) {
 // Kept outside the serializable transaction. One original row per event.
 export class EvidenceStore {
   #owner?: WeakRef<object>;
+  // Only WP6 owns all parsed inputs. Legacy callers retain the existing mutable builder.
+  seal() {
+    if (!this.#owner) throw new Error('Unbound evidence');
+    function freeze(value:unknown) {
+      if (!value || typeof value!=='object' || Object.isFrozen(value)) return;
+      for (const item of Object.values(value)) freeze(item);
+      Object.freeze(value);
+    }
+    for (const values of [this.#rows,this.#parsed,this.#latency])
+      for (const value of values.values()) freeze(value);
+    Object.freeze(this);
+  }
   bind(context: object) {
     if (this.#owner) throw new Error('Already bound');
     this.#owner = new WeakRef(context);
@@ -34,6 +46,7 @@ export class EvidenceStore {
   #remaining = 1048576;
   #latency = new Map<string, readonly unknown[]>();
   retainLatency(eventId: string, field: LatencyRef['field'], originals: unknown[]): LatencyRef {
+    if (Object.isFrozen(this)) throw new Error('Sealed evidence');
     this.#latency.set(eventId + ':' + field, originals);
     return { eventId, field };
   }
@@ -43,6 +56,7 @@ export class EvidenceStore {
   parsed(id: string): readonly Metadata[] { return this.#parsed.get(id) ?? []; }
 
   add(id: string, row: SplunkRow, warn: (code: string) => void) {
+    if (Object.isFrozen(this)) throw new Error('Sealed evidence');
     this.#rows.set(id, row);
     const parsed: Metadata[] = [];
     this.#parsed.set(id, parsed);

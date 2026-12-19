@@ -58,6 +58,7 @@ export async function validateRequest(
   spec: RecordValue, data: RecordValue, basePath: string, logId: string, policy: Policy,
   shape: (value: unknown, path: string) => Record<string, unknown>,
   credentialValue: (value: unknown) => boolean = () => false,
+  onProtectedSkip?: () => void,
 ): Promise<Finding[]> {
   const findings: Finding[] = [];
   const jobs: { pattern: string; value: string; finding: Finding }[] = [];
@@ -114,7 +115,7 @@ export async function validateRequest(
   function visit(value: unknown, present: boolean, schema: Resolved, path: string, depth: number, required?: { pointer: string; required: boolean }) {
     if (++nodes > policy.limits.maxNodes || depth > policy.limits.maxDepth) throw new ServiceError('CONTEXT_TOO_LARGE', 'Local validation exceeds the traversal budget', 422);
     const key = path.split('/').at(-1)!;
-    if (mandatoryKey(key) || credentialValue(value)) return;
+    if (mandatoryKey(key) || credentialValue(value)) { onProtectedSkip?.(); return; }
     const rule = ruleFor(policy, path);
     if (rule?.action === 'exclude' || rule?.action === 'redact') return;
     const evaluate = rule?.action === 'shape_and_validate' || (path === bodyPath && rule?.action === 'sanitize_nested');
