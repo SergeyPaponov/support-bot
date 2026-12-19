@@ -243,3 +243,33 @@ test('WP7 generated SPL reconciles extracted and nested values before classifyin
   assert.ok(query.indexOf('eval is_error')<query.indexOf('eval _raw = if(is_error=1, _raw, null())'));
   assert.ok(!query.includes('| where is_error'));
 });
+
+test('WP7 original status survives projection and independently retains error raw',()=>{
+  for (const mode of ['error-details','full-details'] as const) {
+    const lines = buildSplunkSearch('api','ace','id',mode).split('\n| ');
+    const capture = lines.indexOf('eval original_status = status');
+    const classify = lines.findIndex(line=>line.startsWith('eval is_error'));
+    assert.ok(capture>=0 && capture<classify);
+    assert.ok(lines[classify]!.includes('mvfind(original_status,'));
+    assert.ok(lines.some(line=>line.startsWith('eval status = coalesce(original_status, ')));
+    assert.ok(lines.at(-1)!.includes(', original_status,'));
+    if (mode==='error-details') assert.ok(lines.indexOf('eval _raw = if(is_error=1, _raw, null())')>classify);
+  }
+});
+
+test('WP7 synthetic projection keeps original status separate from provider candidates',async()=>{
+  const { buildTransactionContext } = await import('../src/transaction/context-builder.js');
+  const original = '500 Internal Server Error';
+  const rows = parseSplunkResponse(JSON.stringify({results:[
+    {...provider,global_transaction_id:input.transactionId,original_status:original,status:original,
+      returnCode:'200',is_error:1,_raw:'{"errorCode":"synthetic"}'},
+    {...provider,global_transaction_id:input.transactionId,status:'400',returnCode:'400',is_error:1},
+  ]}));
+  assert.equal(rows[0]!.original_status,original);
+  const events = buildTransactionContext(rows,input.transactionId,config).context.events;
+  assert.equal(events[0]!.originalStatus,original);
+  assert.deepEqual([...events[0]!.statusCandidates].sort(),[200,500]);
+  assert.ok(events[0]!.errorIndicators.some(i=>i.type==='SPL_ERROR_FLAG'));
+  assert.equal(events[1]!.httpStatus,undefined);
+  assert.equal(events[1]!.statusCertainty,'CANDIDATE');
+});

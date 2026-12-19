@@ -37,19 +37,20 @@ function checkIdentity(values:string[], snapshot:ReturnType<typeof normalizeInte
       const docs = snapshot.evidence.parsed(event.id);
       if (parts.length!==docs.length || (event.errorIndicators.length && !parts.length)) throw blocked();
       for (const part of parts) budget.input(part);
-      for (const doc of docs) {
-        const data = {...doc};
+      // Apply the same narrow selector exclusions to raw and projected APIC data.
+      const discoveryData = (data:Record<string,unknown>) => {
         if (event.source==='APIC') {
-          // Validated root identity selectors are the comparison targets. Keep
-          // every nested occurrence and every credential alias in discovery.
           const ref = parseApiReference(data.api_ref);
           if (ref && category(ref.name)!=='credential') delete data.api_ref;
           for (const key of ['api_name','org_name','catalog_name','org_id','catalog_id'])
             if (typeof data[key]==='string' && /^[A-Za-z0-9_.-]+$/.test(data[key])) delete data[key];
         }
-        guard.collectRaw(data,event.source,[],false);
-      }
-      guard.collect({errorCode:row.error_code,errorMessage:row.error_message},'/metadata','metadata',[]);
+        return data;
+      };
+      for (const doc of docs) guard.collectRaw(discoveryData({...doc}),event.source,[],false);
+      const {_raw,latency_info,error_code,error_message,...fields} = row;
+      guard.collect(discoveryData({...fields,errorCode:error_code,errorMessage:error_message}),'/metadata','metadata',[]);
+      if (latency_info!=null) guard.collect({latency_info},'/latency','latency',[]);
     }
     if (guard.incomplete) throw blocked();
     for (const value of values) if (guard.containsProtected(value)) throw blocked();
@@ -57,13 +58,14 @@ function checkIdentity(values:string[], snapshot:ReturnType<typeof normalizeInte
   finally { guard?.clear(); }
 }
 
-// Physical bucket/offset identifies a Splunk event. Without it, canonicalize
-// projected multivalue sets only. Raw strings and nested payload order are evidence.
+// Physical coordinates establish multiplicity, but do not imply equal evidence.
+function hasCoordinates(row:SplunkRow) {
+  return typeof row._cd==='string' && !!row._cd && typeof row.index==='string' &&
+    (typeof row._bkt==='string' && !!row._bkt || typeof row.splunk_server==='string' && !!row.splunk_server);
+}
+
 function eventKey(row:SplunkRow) {
-  if (typeof row._cd==='string' && row._cd && typeof row.index==='string' &&
-      (typeof row._bkt==='string' && row._bkt || typeof row.splunk_server==='string' && row.splunk_server))
-    return JSON.stringify(['event',row.index,row._bkt || row.splunk_server,row._cd]);
-  const canonical = Object.entries(row).map(([key,value])=>[key,
+  const canonical = Object.entries(row).sort(([a],[b])=>a<b ? -1 : a>b ? 1 : 0).map(([key,value])=>[key,
     Array.isArray(value) && key!=='_raw' && key!=='latency_info' ? [...value].sort() : value]);
   return JSON.stringify(canonical,(_key,v)=>v && typeof v==='object' && !Array.isArray(v)
     ? Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])) : v);
@@ -102,7 +104,7 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
     const counts = new Map<string,number>();
     for (const row of batch) {
       const key = eventKey(row);
-      const count = (counts.get(key) ?? 0)+1;
+      const count = hasCoordinates(row) ? 1 : (counts.get(key) ?? 0)+1;
       counts.set(key,count);
       if (count > (seen.get(key) ?? 0)) {
         append(row);

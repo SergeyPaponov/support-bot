@@ -227,3 +227,32 @@ test('WP7 invalid or identical Splunk indices fail before any upstream call',asy
     assert.equal(calls,0);
   }
 });
+
+test('WP7 projected latency secrets protect Management selectors even without raw duplicates',async()=>{
+  for (const password of ['demo','v1','dev','internal','alias']) {
+    const f = fixture([{...api,status_code:400,org_name:'dev',org_id:'alias',latency_info:{password}}]);
+    await assert.rejects(f.run(),{code:'INTERNAL_ANALYSIS_BLOCKED'});
+    assert.deepEqual(f.calls,['splunk.example']);
+  }
+  const valid = fixture([{...api,latency_info:{password:'unrelated'}}]);
+  assert.equal((await valid.run()).apiId,'demo:v1');
+});
+
+test('WP7 same physical coordinate retains new and conflicting observations once each',async()=>{
+  const row = {...api,common_transaction_id:'shared',_cd:'3:15',_bkt:'bucket-1'};
+  const detail = {...row,error_message:'additional'};
+  const conflict = {...row,status_code:400};
+  const f = fixture([row],{extra:{shared:[detail,conflict]}});
+  assert.equal((await f.run()).sources.splunk,3);
+  assert.equal((await fixture([row,row]).run()).sources.splunk,1);
+  const g = fixture([row],{extra:{shared:[{...row,_raw:'{"password":"demo"}'}]}});
+  await assert.rejects(g.run(),{code:'INTERNAL_ANALYSIS_BLOCKED'});
+});
+
+test('WP7 projected identifiers and credential-shaped references cannot authorize themselves',async()=>{
+  for (const fields of [{transaction_id:'demo'},{api_ref:'password:v1'},{uri_path:'/x?password=demo'}]) {
+    const f = fixture([{...api,status_code:400,...fields}]);
+    await assert.rejects(f.run(),{code:'INTERNAL_ANALYSIS_BLOCKED'});
+    assert.deepEqual(f.calls,['splunk.example']);
+  }
+});
