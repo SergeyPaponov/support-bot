@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "technicalSnapshotCommit": "01931c1255367e8753379699cb90d4d5fbd61a58",
+  "technicalSnapshotCommit": "b25bb63cc7ceb296fbb556a77ccd6de479184d6f",
   "components": [
     {
       "componentId": "REST",
@@ -35,7 +35,7 @@
         "test/wp7.test.ts"
       ],
       "knownLimitations": [
-        "WP7 route is paused pending owner review."
+        "WP7 acceptance covers only the four registered WP7 paths."
       ]
     },
     {
@@ -103,7 +103,7 @@
         "test/transaction-analysis.test.ts"
       ],
       "knownLimitations": [
-        "Identity forwarding remains under review in WP7 HIGH-02.1."
+        "WP7 HIGH-02.1 closed. Management client acceptance remains separate."
       ]
     },
     {
@@ -241,7 +241,7 @@
         "test/splunk.test.ts"
       ],
       "knownLimitations": [
-        "Generated SPL only. WP7 HIGH-03.1 pending."
+        "WP7 HIGH-03.1 closed. Generated SPL only, no live execution."
       ]
     },
     {
@@ -280,7 +280,7 @@
         "test/wp7.test.ts"
       ],
       "knownLimitations": [
-        "WP7 MEDIUM-03.1 pending."
+        "WP7 MEDIUM-03.1 closed. Broader transaction correlation remains in review."
       ]
     },
     {
@@ -413,6 +413,35 @@
       ],
       "knownLimitations": [
         "WP6 security approval unconfirmed. Production LLM traffic disabled."
+      ]
+    },
+    {
+      "componentId": "WP7",
+      "name": "Splunk-first orchestration, search projection and regression tests",
+      "workPackage": "WP7",
+      "protectedPaths": [
+        "src/splunk-first.ts",
+        "src/splunk-search.ts",
+        "test/wp7.test.ts",
+        "test/splunk.test.ts"
+      ],
+      "historicalCommits": [
+        "b25bb63cc7ceb296fbb556a77ccd6de479184d6f"
+      ],
+      "comparisonCommit": "b25bb63cc7ceb296fbb556a77ccd6de479184d6f",
+      "snapshotDifferences": [],
+      "reviewedCommit": "b25bb63cc7ceb296fbb556a77ccd6de479184d6f",
+      "acceptedCommit": "b25bb63cc7ceb296fbb556a77ccd6de479184d6f",
+      "acceptanceStatus": "FROZEN",
+      "approvalReference": "OWNER:WP7:WP7 Owner Acceptance and Baseline Freeze, sections 1-5. WP7 COMPLETED at b25bb63cc7ceb296fbb556a77ccd6de479184d6f",
+      "validationEvidence": [
+        "Owner accepted seven findings after static review",
+        "npm run typecheck and npm run build passed",
+        "npm test passed 441/441. Governance regression tests passed 31/31.",
+        "Trusted Scope Checker and git diff --check passed"
+      ],
+      "knownLimitations": [
+        "Synthetic fixtures and generated SPL only. WP6 security approval remains unconfirmed and production LLM traffic remains disabled."
       ]
     }
   ]

@@ -2,16 +2,16 @@
   "schemaVersion": 1,
   "taskId": "WP7-CLOSURE",
   "workPackage": "GOVERNANCE",
-  "taskStatus": "ACTIVE",
+  "taskStatus": "PAUSED",
   "developmentState": "PAUSED",
-  "baseCommit": "b25bb63cc7ceb296fbb556a77ccd6de479184d6f",
+  "baseCommit": "9ffa5ffe3522e63d7299b159dd87bdb207e2341e",
   "authorizedPaths": [
     "docs/frozen-baseline.json",
     "docs/change-scope.json",
     "docs/backlog.md"
   ],
   "intendedScope": [
-    "Close the seven WP7 findings and register the four owner-accepted WP7 paths. Pause further development."
+    "WP7 COMPLETED AND FROZEN. No further changes authorized until the owner approves a new scope."
   ],
   "prohibitedChanges": [
     "No implementation, test, checker or unrelated changes. No WP6 approval, production LLM traffic, merge or deployment."
