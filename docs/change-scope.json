@@ -1,47 +1,30 @@
 {
   "schemaVersion": 1,
-  "taskId": "WP7-FINAL-REMEDIATION",
-  "workPackage": "WP7",
+  "taskId": "WP7-CLOSURE",
+  "workPackage": "GOVERNANCE",
   "taskStatus": "ACTIVE",
-  "developmentState": "ACTIVE",
-  "baseCommit": "86cf0bb427428ee1227ec0d3bd7af75ffff82379",
+  "developmentState": "PAUSED",
+  "baseCommit": "b25bb63cc7ceb296fbb556a77ccd6de479184d6f",
   "authorizedPaths": [
-    "src/splunk-first.ts",
-    "src/splunk-search.ts",
-    "test/wp7.test.ts",
-    "test/splunk.test.ts"
+    "docs/frozen-baseline.json",
+    "docs/change-scope.json",
+    "docs/backlog.md"
   ],
   "intendedScope": [
-    "HIGH-02.1 - protected-value checks during API identity resolution",
-    "HIGH-03.1 - preserve original status evidence in Splunk projection",
-    "MEDIUM-03.1 - distinguish duplicates, additional evidence and conflicting events",
-    "Synthetic reproductions and regressions for these three findings only"
+    "Close the seven WP7 findings and register the four owner-accepted WP7 paths. Pause further development."
   ],
   "prohibitedChanges": [
-    "Implementation before external policy pin, frozen integrity and trusted scope checks are confirmed and reported",
-    "Frozen or unlisted paths, unrelated refactoring and reopening accepted findings without regression evidence",
-    "Sanitization or logging policy expansion, weaker tests, production LLM traffic or live service access",
-    "WP7 implementation commit or push without separate authorization, merge or deployment"
+    "No implementation, test, checker or unrelated changes. No WP6 approval, production LLM traffic, merge or deployment."
   ],
   "acceptanceCriteria": [
-    "Reproduce each finding before changing behavior. Report unreproduced findings without speculative fixes",
-    "Preserve legitimate API identity handling while blocking protected values",
-    "Preserve original status provenance without promoting ambiguous provider codes to confirmed HTTP status",
-    "Retain additional, conflicting and genuinely distinct evidence while eliminating exact overlap",
-    "Preserve accepted behavior and keep LLM traffic disabled pending independent WP6 security approval",
-    "Stop for owner approval before any scope expansion or after three unsuccessful correction cycles"
+    "WP7 COMPLETED and FROZEN at b25bb63cc7ceb296fbb556a77ccd6de479184d6f. Existing freezes unchanged. Seven findings CLOSED. Development PAUSED until explicit owner authorization."
   ],
   "requiredValidation": [
-    "Trusted checker from 86cf0bb427428ee1227ec0d3bd7af75ffff82379 with externally pinned policy before implementation, after each correction and before completion",
-    "Verify Group A integrity and report activation checkpoint",
-    "npm run typecheck",
-    "npm run build",
-    "npm test",
-    "node --test scripts/check-change-scope.test.mjs",
-    "git diff --check",
-    "Inspect all Git layers and report changed files"
+    "Confirm npm run typecheck, npm run build, npm test and governance tests for accepted WP7",
+    "Trusted Scope Checker from 86cf0bb427428ee1227ec0d3bd7af75ffff82379 and git diff --check",
+    "Verify frozen paths and governance-only commit range"
   ],
   "maxCorrectionCycles": 3,
-  "ownerApprovalReference": "OWNER:WP7-FINAL-REMEDIATION:Owner Authorization - GOV-002 Activation and WP7 Continuation, sections 1-8. GOV-001 accepted, GOV-002 completed, direct AGENTS.md and trusted checker mandatory, missing integrations deferred to GOV-003. WP7 conditional on section 6.",
+  "ownerApprovalReference": "OWNER:WP7-CLOSURE:WP7 Owner Acceptance and Baseline Freeze, sections 1-6, governance changes only at b25bb63cc7ceb296fbb556a77ccd6de479184d6f",
   "approvedExceptions": []
 }
