@@ -1,0 +1,419 @@
+{
+  "schemaVersion": 1,
+  "technicalSnapshotCommit": "01931c1255367e8753379699cb90d4d5fbd61a58",
+  "components": [
+    {
+      "componentId": "REST",
+      "name": "REST API contract",
+      "workPackage": "Transaction-only REST / WP7",
+      "protectedPaths": [
+        "src/analyzer.ts",
+        "src/app.ts",
+        "src/contracts.ts",
+        "src/splunk-first.ts"
+      ],
+      "historicalCommits": [
+        "a9ca8da81eb7bf37edb1f74ac235e765ec6d59f9",
+        "504aa53fbc4abbc8991e05418bfd8ef6c826f865",
+        "a8509e69d487e496b59d90f699d4b8e9d21ba4b5",
+        "01931c1255367e8753379699cb90d4d5fbd61a58"
+      ],
+      "comparisonCommit": "504aa53fbc4abbc8991e05418bfd8ef6c826f865",
+      "snapshotDifferences": [
+        "M\tsrc/analyzer.ts",
+        "M\tsrc/app.ts",
+        "M\tsrc/contracts.ts",
+        "A\tsrc/splunk-first.ts"
+      ],
+      "reviewedCommit": null,
+      "acceptedCommit": null,
+      "acceptanceStatus": "PROPOSED",
+      "approvalReference": null,
+      "validationEvidence": [
+        "test/transaction-input.test.ts",
+        "test/transaction-analysis.test.ts",
+        "test/wp7.test.ts"
+      ],
+      "knownLimitations": [
+        "WP7 route is paused pending owner review."
+      ]
+    },
+    {
+      "componentId": "ANALYTICS",
+      "name": "APIC Analytics Client",
+      "workPackage": "Analytics / WP7",
+      "protectedPaths": [
+        "src/apic-analytics.ts",
+        "src/config.ts",
+        "src/http.ts",
+        "src/providers.ts"
+      ],
+      "historicalCommits": [
+        "70dd37aa9295dac2a52e1ba84f2c319c10848acf",
+        "504aa53fbc4abbc8991e05418bfd8ef6c826f865",
+        "e9d3fb0aca59a99fad9a836e0abd6eba751b9b4e",
+        "a8509e69d487e496b59d90f699d4b8e9d21ba4b5"
+      ],
+      "comparisonCommit": "e9d3fb0aca59a99fad9a836e0abd6eba751b9b4e",
+      "snapshotDifferences": [
+        "M\tsrc/apic-analytics.ts",
+        "M\tsrc/config.ts",
+        "M\tsrc/http.ts",
+        "M\tsrc/providers.ts"
+      ],
+      "reviewedCommit": null,
+      "acceptedCommit": null,
+      "acceptanceStatus": "PROPOSED",
+      "approvalReference": null,
+      "validationEvidence": [
+        "test/apic-analytics.test.ts",
+        "test/wp7.test.ts"
+      ],
+      "knownLimitations": [
+        "Shared transport and configuration. No live service validation."
+      ]
+    },
+    {
+      "componentId": "MANAGEMENT",
+      "name": "APIC Management Client",
+      "workPackage": "Draft API document lookup",
+      "protectedPaths": [
+        "src/api-identity.ts",
+        "src/config.ts",
+        "src/http.ts",
+        "src/providers.ts"
+      ],
+      "historicalCommits": [
+        "504aa53fbc4abbc8991e05418bfd8ef6c826f865",
+        "4e40b1126bee990c60585ca841d6381466e59441",
+        "a8509e69d487e496b59d90f699d4b8e9d21ba4b5"
+      ],
+      "comparisonCommit": "4e40b1126bee990c60585ca841d6381466e59441",
+      "snapshotDifferences": [
+        "M\tsrc/config.ts",
+        "M\tsrc/http.ts",
+        "M\tsrc/providers.ts"
+      ],
+      "reviewedCommit": null,
+      "acceptedCommit": null,
+      "acceptanceStatus": "PROPOSED",
+      "approvalReference": null,
+      "validationEvidence": [
+        "test/draft-spec.test.ts",
+        "test/transaction-analysis.test.ts"
+      ],
+      "knownLimitations": [
+        "Identity forwarding remains under review in WP7 HIGH-02.1."
+      ]
+    },
+    {
+      "componentId": "TOKEN",
+      "name": "APIC Token Manager",
+      "workPackage": "Dynamic APIC authentication",
+      "protectedPaths": [
+        "src/apic-auth.ts",
+        "src/config.ts",
+        "src/http.ts"
+      ],
+      "historicalCommits": [
+        "e9d3fb0aca59a99fad9a836e0abd6eba751b9b4e",
+        "ec87d02308f5bbe418597881a9b8222c68c00d38",
+        "a8509e69d487e496b59d90f699d4b8e9d21ba4b5"
+      ],
+      "comparisonCommit": "e9d3fb0aca59a99fad9a836e0abd6eba751b9b4e",
+      "snapshotDifferences": [
+        "M\tsrc/apic-auth.ts",
+        "M\tsrc/config.ts",
+        "M\tsrc/http.ts"
+      ],
+      "reviewedCommit": null,
+      "acceptedCommit": null,
+      "acceptanceStatus": "PROPOSED",
+      "approvalReference": null,
+      "validationEvidence": [
+        "test/apic-auth.test.ts"
+      ],
+      "knownLimitations": [
+        "Authentication and resource transport share files."
+      ]
+    },
+    {
+      "componentId": "LOGGING",
+      "name": "Logging and secret masking",
+      "workPackage": "WP3.1 observability / targeted masking",
+      "protectedPaths": [
+        "src/credentials.ts",
+        "src/logger.ts",
+        "src/observability/config.ts",
+        "src/observability/context.ts",
+        "src/observability/errors.ts",
+        "src/observability/http.ts",
+        "src/observability/masking.ts",
+        "src/observability/tracing.ts",
+        "src/observability/transport.ts",
+        "src/redact.ts"
+      ],
+      "historicalCommits": [
+        "6023001b2c5e3e050b9554ae5b2de7a5c5f9891e",
+        "537b2ae1491f8a03d47ba6b3384e8e91b0f2a6c4",
+        "ec87d02308f5bbe418597881a9b8222c68c00d38",
+        "01931c1255367e8753379699cb90d4d5fbd61a58"
+      ],
+      "comparisonCommit": "ec87d02308f5bbe418597881a9b8222c68c00d38",
+      "snapshotDifferences": [
+        "A\tsrc/credentials.ts",
+        "M\tsrc/logger.ts",
+        "M\tsrc/observability/masking.ts",
+        "M\tsrc/redact.ts"
+      ],
+      "reviewedCommit": null,
+      "acceptedCommit": null,
+      "acceptanceStatus": "PROPOSED",
+      "approvalReference": null,
+      "validationEvidence": [
+        "test/logging.test.ts",
+        "test/targeted-masking.test.ts",
+        "test/observability.test.ts"
+      ],
+      "knownLimitations": [
+        "Includes shared credential classification. No real payloads evaluated."
+      ]
+    },
+    {
+      "componentId": "LIFECYCLE",
+      "name": "Health, readiness and shutdown",
+      "workPackage": "WP2.2 / WP3.1 observability",
+      "protectedPaths": [
+        "src/app.ts",
+        "src/index.ts",
+        "src/lifecycle.ts",
+        "src/runtime.ts",
+        "src/shutdown.ts"
+      ],
+      "historicalCommits": [
+        "6023001b2c5e3e050b9554ae5b2de7a5c5f9891e",
+        "537b2ae1491f8a03d47ba6b3384e8e91b0f2a6c4",
+        "a8509e69d487e496b59d90f699d4b8e9d21ba4b5"
+      ],
+      "comparisonCommit": "537b2ae1491f8a03d47ba6b3384e8e91b0f2a6c4",
+      "snapshotDifferences": [
+        "M\tsrc/app.ts",
+        "M\tsrc/runtime.ts"
+      ],
+      "reviewedCommit": null,
+      "acceptedCommit": null,
+      "acceptanceStatus": "PROPOSED",
+      "approvalReference": null,
+      "validationEvidence": [
+        "test/shutdown.test.ts",
+        "test/logger-lifecycle.test.ts"
+      ],
+      "knownLimitations": [
+        "Probes do not establish external service availability."
+      ]
+    },
+    {
+      "componentId": "SPLUNK",
+      "name": "Splunk Client",
+      "workPackage": "WP2 / WP3.1 Splunk",
+      "protectedPaths": [
+        "src/config.ts",
+        "src/http.ts",
+        "src/splunk-search.ts",
+        "src/splunk.ts"
+      ],
+      "historicalCommits": [
+        "b34fdb1571380d83dcf618a092162e877312490a",
+        "0912360df1f15f769d53643806d1c0f49180651b",
+        "2a9a81f2f35fa0c40e26628581e5c58fd8c019d7",
+        "01931c1255367e8753379699cb90d4d5fbd61a58"
+      ],
+      "comparisonCommit": "0912360df1f15f769d53643806d1c0f49180651b",
+      "snapshotDifferences": [
+        "M\tsrc/splunk-search.ts",
+        "M\tsrc/splunk.ts"
+      ],
+      "reviewedCommit": null,
+      "acceptedCommit": null,
+      "acceptanceStatus": "PROPOSED",
+      "approvalReference": null,
+      "validationEvidence": [
+        "test/splunk.test.ts"
+      ],
+      "knownLimitations": [
+        "Generated SPL only. WP7 HIGH-03.1 pending."
+      ]
+    },
+    {
+      "componentId": "CORRELATION",
+      "name": "Transaction normalization and correlation",
+      "workPackage": "WP3 / WP3.1 / WP7",
+      "protectedPaths": [
+        "src/splunk-first.ts",
+        "src/transaction/context-builder.ts",
+        "src/transaction/event.ts",
+        "src/transaction/evidence.ts",
+        "src/transaction/fields.ts",
+        "src/transaction/links.ts"
+      ],
+      "historicalCommits": [
+        "703da23062482f5acb0a8fbb35c7605fb80f0332",
+        "0912360df1f15f769d53643806d1c0f49180651b",
+        "a8509e69d487e496b59d90f699d4b8e9d21ba4b5",
+        "01931c1255367e8753379699cb90d4d5fbd61a58"
+      ],
+      "comparisonCommit": "0912360df1f15f769d53643806d1c0f49180651b",
+      "snapshotDifferences": [
+        "A\tsrc/splunk-first.ts",
+        "M\tsrc/transaction/context-builder.ts",
+        "M\tsrc/transaction/event.ts",
+        "M\tsrc/transaction/evidence.ts",
+        "M\tsrc/transaction/fields.ts",
+        "A\tsrc/transaction/links.ts"
+      ],
+      "reviewedCommit": null,
+      "acceptedCommit": null,
+      "acceptanceStatus": "PROPOSED",
+      "approvalReference": null,
+      "validationEvidence": [
+        "test/transaction-normalization.test.ts",
+        "test/wp7.test.ts"
+      ],
+      "knownLimitations": [
+        "WP7 MEDIUM-03.1 pending."
+      ]
+    },
+    {
+      "componentId": "SANITIZATION",
+      "name": "Pattern-Aware Sanitization",
+      "workPackage": "WP1 / WP4 through WP4.2",
+      "protectedPaths": [
+        "config/sanitization-policy.example.json",
+        "config/sanitization-policy.json",
+        "src/credentials.ts",
+        "src/redact.ts",
+        "src/sanitization/context-builder.ts",
+        "src/sanitization/formats.ts",
+        "src/sanitization/policy.ts",
+        "src/sanitization/protected-values.ts",
+        "src/sanitization/safe-transaction.ts",
+        "src/sanitization/shape.ts",
+        "src/sanitization/structured-json.ts",
+        "src/sanitization/templates.ts",
+        "src/sanitization/transaction-policy.ts",
+        "src/sanitization/transaction-sanitizer.ts",
+        "src/sanitization/validation.ts"
+      ],
+      "historicalCommits": [
+        "dff23c3f0a577d17fb2169b8bfa0173a8d865f26",
+        "d01e33c645a361d9eb925b6526910a0025a2d6cb",
+        "d889f3ac9c929292b102a8e659284244ef1ca71f",
+        "2a9a81f2f35fa0c40e26628581e5c58fd8c019d7",
+        "59ac2e676bb2f93d513311ca017f6aa4d29442df",
+        "33806a22064e6432278997b13eb835241788a909"
+      ],
+      "comparisonCommit": "59ac2e676bb2f93d513311ca017f6aa4d29442df",
+      "snapshotDifferences": [
+        "M\tsrc/sanitization/formats.ts",
+        "M\tsrc/sanitization/protected-values.ts",
+        "M\tsrc/sanitization/safe-transaction.ts",
+        "M\tsrc/sanitization/transaction-policy.ts",
+        "M\tsrc/sanitization/transaction-sanitizer.ts",
+        "M\tsrc/sanitization/validation.ts"
+      ],
+      "reviewedCommit": null,
+      "acceptedCommit": null,
+      "acceptanceStatus": "PROPOSED",
+      "approvalReference": null,
+      "validationEvidence": [
+        "test/sanitization.test.ts",
+        "test/transaction-sanitizer.test.ts",
+        "test/security-hardening.test.ts"
+      ],
+      "knownLimitations": [
+        "Example policy does not grant production disclosure."
+      ]
+    },
+    {
+      "componentId": "ANALYSIS",
+      "name": "Deterministic Error Analysis",
+      "workPackage": "WP5 / WP6",
+      "protectedPaths": [
+        "src/analysis/analysis-planner.ts",
+        "src/analysis/contracts.ts",
+        "src/analysis/diagnostic-rules.ts",
+        "src/analysis/error-analysis-engine.ts",
+        "src/analysis/internal-context.ts",
+        "src/analysis/local-validation.ts"
+      ],
+      "historicalCommits": [
+        "70c96d2b5eaebee44388a570075f5635fa8f7e6a",
+        "df0a48f530bdde7bb5a5ffee614f22a3040254fd",
+        "b5fa88f6fe9eb9763d8ba3263275becbd3ab95be",
+        "01931c1255367e8753379699cb90d4d5fbd61a58"
+      ],
+      "comparisonCommit": "df0a48f530bdde7bb5a5ffee614f22a3040254fd",
+      "snapshotDifferences": [
+        "M\tsrc/analysis/contracts.ts",
+        "M\tsrc/analysis/error-analysis-engine.ts",
+        "A\tsrc/analysis/internal-context.ts",
+        "A\tsrc/analysis/local-validation.ts"
+      ],
+      "reviewedCommit": null,
+      "acceptedCommit": null,
+      "acceptanceStatus": "PROPOSED",
+      "approvalReference": null,
+      "validationEvidence": [
+        "test/error-analysis.test.ts",
+        "test/wp6.test.ts"
+      ],
+      "knownLimitations": [
+        "Internal evidence processing evolved in WP6 and WP7."
+      ]
+    },
+    {
+      "componentId": "LLM",
+      "name": "LLM outbound security mechanisms",
+      "workPackage": "WP6 / WP7",
+      "protectedPaths": [
+        "src/analysis/internal-context.ts",
+        "src/analyzer.ts",
+        "src/llm.ts",
+        "src/llm/context-builder.ts",
+        "src/llm/outbound-security-gate.ts",
+        "src/llm/private-analysis.ts",
+        "src/llm/release.ts",
+        "src/llm/response-protection.ts",
+        "src/sanitization/protected-values.ts",
+        "src/sanitization/transaction-policy.ts",
+        "src/sanitization/transaction-sanitizer.ts"
+      ],
+      "historicalCommits": [
+        "0b1415df81d5b85abaf38ef5fe4fb436ff388fa3",
+        "b5fa88f6fe9eb9763d8ba3263275becbd3ab95be",
+        "83a91c15f5feb12cbef10b9f43ac59e9160aa21f",
+        "33806a22064e6432278997b13eb835241788a909",
+        "01931c1255367e8753379699cb90d4d5fbd61a58"
+      ],
+      "comparisonCommit": "33806a22064e6432278997b13eb835241788a909",
+      "snapshotDifferences": [
+        "M\tsrc/analysis/internal-context.ts",
+        "M\tsrc/analyzer.ts",
+        "M\tsrc/llm.ts",
+        "M\tsrc/llm/private-analysis.ts",
+        "A\tsrc/llm/release.ts"
+      ],
+      "reviewedCommit": null,
+      "acceptedCommit": null,
+      "acceptanceStatus": "PROPOSED",
+      "approvalReference": null,
+      "validationEvidence": [
+        "test/wp6.test.ts",
+        "test/release.test.ts"
+      ],
+      "knownLimitations": [
+        "WP6 security approval unconfirmed. Production LLM traffic disabled."
+      ]
+    }
+  ]
+}

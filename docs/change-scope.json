@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "taskId": "GOV-001",
+  "workPackage": "GOVERNANCE",
+  "taskStatus": "READY_FOR_OWNER_REVIEW",
+  "developmentState": "PAUSED",
+  "baseCommit": "01931c1255367e8753379699cb90d4d5fbd61a58",
+  "authorizedPaths": [
+    "AGENTS.md",
+    "docs/frozen-baseline.json",
+    "docs/change-scope.json",
+    "docs/backlog.md",
+    "scripts/check-change-scope.mjs",
+    "scripts/check-change-scope.test.mjs"
+  ],
+  "intendedScope": [
+    "Repository instructions, candidate component inventory and review backlog",
+    "Bootstrap and revision-pinned scope validation and synthetic tests"
+  ],
+  "prohibitedChanges": [
+    "Any path outside the six authorized paths",
+    "Runtime, dependency, deployment or existing test changes",
+    "WP7 remediation, self-approval, commit, push, merge or deployment"
+  ],
+  "acceptanceCriteria": [
+    "Record candidate history without inferring acceptance",
+    "Deny unauthorized Git changes and policy self-authorization",
+    "Verify the six-file bootstrap and preserve PAUSED development"
+  ],
+  "requiredValidation": [
+    "node --test scripts/check-change-scope.test.mjs",
+    "node scripts/check-change-scope.mjs --bootstrap",
+    "git diff --check",
+    "Inspect committed, staged, unstaged and non-ignored untracked paths"
+  ],
+  "maxCorrectionCycles": 3,
+  "ownerApprovalReference": "OWNER:GOV-001:Development Governance - Frozen Baseline and Change Scope Control, sections 3-4 and 7-12 (setup only)",
+  "approvedExceptions": []
+}
