@@ -1,39 +1,47 @@
 {
   "schemaVersion": 1,
-  "taskId": "GOV-001",
-  "workPackage": "GOVERNANCE",
-  "taskStatus": "READY_FOR_OWNER_REVIEW",
-  "developmentState": "PAUSED",
-  "baseCommit": "01931c1255367e8753379699cb90d4d5fbd61a58",
+  "taskId": "WP7-FINAL-REMEDIATION",
+  "workPackage": "WP7",
+  "taskStatus": "ACTIVE",
+  "developmentState": "ACTIVE",
+  "baseCommit": "86cf0bb427428ee1227ec0d3bd7af75ffff82379",
   "authorizedPaths": [
-    "AGENTS.md",
-    "docs/frozen-baseline.json",
-    "docs/change-scope.json",
-    "docs/backlog.md",
-    "scripts/check-change-scope.mjs",
-    "scripts/check-change-scope.test.mjs"
+    "src/splunk-first.ts",
+    "src/splunk-search.ts",
+    "test/wp7.test.ts",
+    "test/splunk.test.ts"
   ],
   "intendedScope": [
-    "Repository instructions, candidate component inventory and review backlog",
-    "Bootstrap and revision-pinned scope validation and synthetic tests"
+    "HIGH-02.1 - protected-value checks during API identity resolution",
+    "HIGH-03.1 - preserve original status evidence in Splunk projection",
+    "MEDIUM-03.1 - distinguish duplicates, additional evidence and conflicting events",
+    "Synthetic reproductions and regressions for these three findings only"
   ],
   "prohibitedChanges": [
-    "Any path outside the six authorized paths",
-    "Runtime, dependency, deployment or existing test changes",
-    "WP7 remediation, self-approval, commit, push, merge or deployment"
+    "Implementation before external policy pin, frozen integrity and trusted scope checks are confirmed and reported",
+    "Frozen or unlisted paths, unrelated refactoring and reopening accepted findings without regression evidence",
+    "Sanitization or logging policy expansion, weaker tests, production LLM traffic or live service access",
+    "WP7 implementation commit or push without separate authorization, merge or deployment"
   ],
   "acceptanceCriteria": [
-    "Record candidate history without inferring acceptance",
-    "Deny unauthorized Git changes and policy self-authorization",
-    "Verify the six-file bootstrap and preserve PAUSED development"
+    "Reproduce each finding before changing behavior. Report unreproduced findings without speculative fixes",
+    "Preserve legitimate API identity handling while blocking protected values",
+    "Preserve original status provenance without promoting ambiguous provider codes to confirmed HTTP status",
+    "Retain additional, conflicting and genuinely distinct evidence while eliminating exact overlap",
+    "Preserve accepted behavior and keep LLM traffic disabled pending independent WP6 security approval",
+    "Stop for owner approval before any scope expansion or after three unsuccessful correction cycles"
   ],
   "requiredValidation": [
+    "Trusted checker from 86cf0bb427428ee1227ec0d3bd7af75ffff82379 with externally pinned policy before implementation, after each correction and before completion",
+    "Verify Group A integrity and report activation checkpoint",
+    "npm run typecheck",
+    "npm run build",
+    "npm test",
     "node --test scripts/check-change-scope.test.mjs",
-    "node scripts/check-change-scope.mjs --bootstrap",
     "git diff --check",
-    "Inspect committed, staged, unstaged and non-ignored untracked paths"
+    "Inspect all Git layers and report changed files"
   ],
   "maxCorrectionCycles": 3,
-  "ownerApprovalReference": "OWNER:GOV-001:Development Governance - Frozen Baseline and Change Scope Control, sections 3-4 and 7-12 (setup only)",
+  "ownerApprovalReference": "OWNER:WP7-FINAL-REMEDIATION:Owner Authorization - GOV-002 Activation and WP7 Continuation, sections 1-8. GOV-001 accepted, GOV-002 completed, direct AGENTS.md and trusted checker mandatory, missing integrations deferred to GOV-003. WP7 conditional on section 6.",
   "approvedExceptions": []
 }

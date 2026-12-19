@@ -27,7 +27,7 @@
       ],
       "reviewedCommit": null,
       "acceptedCommit": null,
-      "acceptanceStatus": "PROPOSED",
+      "acceptanceStatus": "IN_REVIEW",
       "approvalReference": null,
       "validationEvidence": [
         "test/transaction-input.test.ts",
@@ -62,9 +62,9 @@
         "M\tsrc/providers.ts"
       ],
       "reviewedCommit": null,
-      "acceptedCommit": null,
-      "acceptanceStatus": "PROPOSED",
-      "approvalReference": null,
+      "acceptedCommit": "a8509e69d487e496b59d90f699d4b8e9d21ba4b5",
+      "acceptanceStatus": "FROZEN",
+      "approvalReference": "OWNER:ANALYTICS:Owner Authorization - GOV-002 Activation and WP7 Continuation, sections 1-2, all listed paths verified against 86cf0bb427428ee1227ec0d3bd7af75ffff82379",
       "validationEvidence": [
         "test/apic-analytics.test.ts",
         "test/wp7.test.ts"
@@ -96,7 +96,7 @@
       ],
       "reviewedCommit": null,
       "acceptedCommit": null,
-      "acceptanceStatus": "PROPOSED",
+      "acceptanceStatus": "IN_REVIEW",
       "approvalReference": null,
       "validationEvidence": [
         "test/draft-spec.test.ts",
@@ -127,9 +127,9 @@
         "M\tsrc/http.ts"
       ],
       "reviewedCommit": null,
-      "acceptedCommit": null,
-      "acceptanceStatus": "PROPOSED",
-      "approvalReference": null,
+      "acceptedCommit": "a8509e69d487e496b59d90f699d4b8e9d21ba4b5",
+      "acceptanceStatus": "FROZEN",
+      "approvalReference": "OWNER:TOKEN:Owner Authorization - GOV-002 Activation and WP7 Continuation, sections 1-2, all listed paths verified against 86cf0bb427428ee1227ec0d3bd7af75ffff82379",
       "validationEvidence": [
         "test/apic-auth.test.ts"
       ],
@@ -167,9 +167,9 @@
         "M\tsrc/redact.ts"
       ],
       "reviewedCommit": null,
-      "acceptedCommit": null,
-      "acceptanceStatus": "PROPOSED",
-      "approvalReference": null,
+      "acceptedCommit": "01931c1255367e8753379699cb90d4d5fbd61a58",
+      "acceptanceStatus": "FROZEN",
+      "approvalReference": "OWNER:LOGGING:Owner Authorization - GOV-002 Activation and WP7 Continuation, sections 1-2, all listed paths verified against 86cf0bb427428ee1227ec0d3bd7af75ffff82379",
       "validationEvidence": [
         "test/logging.test.ts",
         "test/targeted-masking.test.ts",
@@ -201,9 +201,9 @@
         "M\tsrc/runtime.ts"
       ],
       "reviewedCommit": null,
-      "acceptedCommit": null,
-      "acceptanceStatus": "PROPOSED",
-      "approvalReference": null,
+      "acceptedCommit": "a8509e69d487e496b59d90f699d4b8e9d21ba4b5",
+      "acceptanceStatus": "FROZEN",
+      "approvalReference": "OWNER:LIFECYCLE:Owner Authorization - GOV-002 Activation and WP7 Continuation, sections 1-2, all listed paths verified against 86cf0bb427428ee1227ec0d3bd7af75ffff82379",
       "validationEvidence": [
         "test/shutdown.test.ts",
         "test/logger-lifecycle.test.ts"
@@ -235,7 +235,7 @@
       ],
       "reviewedCommit": null,
       "acceptedCommit": null,
-      "acceptanceStatus": "PROPOSED",
+      "acceptanceStatus": "IN_REVIEW",
       "approvalReference": null,
       "validationEvidence": [
         "test/splunk.test.ts"
@@ -273,7 +273,7 @@
       ],
       "reviewedCommit": null,
       "acceptedCommit": null,
-      "acceptanceStatus": "PROPOSED",
+      "acceptanceStatus": "IN_REVIEW",
       "approvalReference": null,
       "validationEvidence": [
         "test/transaction-normalization.test.ts",
@@ -323,7 +323,7 @@
       ],
       "reviewedCommit": null,
       "acceptedCommit": null,
-      "acceptanceStatus": "PROPOSED",
+      "acceptanceStatus": "IN_REVIEW",
       "approvalReference": null,
       "validationEvidence": [
         "test/sanitization.test.ts",
@@ -361,7 +361,7 @@
       ],
       "reviewedCommit": null,
       "acceptedCommit": null,
-      "acceptanceStatus": "PROPOSED",
+      "acceptanceStatus": "IN_REVIEW",
       "approvalReference": null,
       "validationEvidence": [
         "test/error-analysis.test.ts",
@@ -405,7 +405,7 @@
       ],
       "reviewedCommit": null,
       "acceptedCommit": null,
-      "acceptanceStatus": "PROPOSED",
+      "acceptanceStatus": "IN_REVIEW",
       "approvalReference": null,
       "validationEvidence": [
         "test/wp6.test.ts",
