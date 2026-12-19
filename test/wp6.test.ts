@@ -396,3 +396,95 @@ test('HIGH-03 response protection is isolated, single-use and covers withheld di
   await assert.rejects(api.send(first));
   assert.equal(calls.length,2);
 });
+
+const protectedExamples = [
+  ['accountId','A-1','A-1'],['firstName','דן','דן'],['accountId','１２３','１２３'],['password','A-1','A-1'],
+  ['accountId','１２３','123'],['accountId','123','１２３'],['firstName','é','e\u0301'],
+  ['firstName','e\u0301','é'],['password','Ａ－１','A-1'],
+] as const;
+
+test('HIGH-04.1 registry checks embedded punctuation, Unicode and normalized encodings on both paths',()=>{
+  for (const [key,value,echo] of protectedExamples) {
+    const r=new Registry(new Budget(base));
+    r.add(value,key==='password'?'credential':key==='firstName'?'personal':'identifier');
+    for (const token of [echo,encodeURIComponent(echo),Buffer.from(echo).toString('base64'),
+      Buffer.from(echo).toString('base64url'),Buffer.from(echo).toString('hex')]) {
+      const text='Issue prefix'+token+'suffix observed';
+      assert.ok(r.matches(text),key+' '+value);
+      assert.ok(r.containsProtected(text),key+' '+value);
+    }
+    r.clear();
+  }
+  for (const kind of ['configured','credential'] as const) for (const value of ['1','AB','A-1','דן','１２３']) {
+    const r=new Registry(new Budget(base));
+    r.add(value,'identifier');
+    r.add(value,kind);
+    const text='prefix9'+value.normalize('NFKC')+'9suffix';
+    assert.ok(r.matches(text,true));
+    assert.ok(r.containsProtected(text,true));
+    assert.ok(r.containsProtected(Buffer.from(value).toString('base64'),true));
+  }
+});
+
+test('HIGH-04.1 approved message containing protected data is omitted before Base64 serialization',async()=>{
+  for (const [key,value,echo] of protectedExamples.filter(([, ,e])=>/^[A-Za-z0-9-]+$/.test(e))) {
+    const message='Invalid prefix'+echo+'suffix';
+    const approved=policySchema.parse({...policy,transactionRules:[...policy.transactionRules!,
+      {path:'/raw/message',format:'json',action:'allow',values:[message]}]});
+    const candidate={...row,_raw:JSON.stringify({...raw,message})};
+    const other={index:'ace',global_transaction_id:id,_raw:JSON.stringify({[key]:value})};
+    const config={...rich,policy:approved};
+    const clean=await harness(config).run(input(candidate));
+    assert.ok(clean.docs[0].details?.some(d=>d.value===message));
+    for (const rows of [[candidate,other],[other,candidate]]) {
+      const result=await harness(config).run(input(...rows));
+      assert.equal(result.docs[0].discovery,'COMPLETE');
+      assert.ok(!result.body.includes(message));
+      for (const file of result.wire.files)
+        assert.ok(!Buffer.from(file.data,'base64').toString('utf8').includes(message));
+    }
+  }
+});
+
+test('HIGH-04.1 structured responses reject protected substrings after JSON decoding',async()=>{
+  for (const [key,value,echo] of protectedExamples) {
+    const other={index:'ace',global_transaction_id:id,_raw:JSON.stringify({[key]:value})};
+    const reply={...natural,evidence:[{ref:'splunk:1',explanation:'Issue prefix'+echo+'suffix observed.'}]};
+    const h=harness(rich,JSON.stringify(reply));
+    await assert.rejects(h.run(input(richRow,other)),{code:'LLM_FAILED'});
+    assert.equal(h.calls.length,1);
+  }
+});
+
+test('HIGH-04.1 typed status and reference collisions stay scoped to non-credential metadata',()=>{
+  for (const v of ['1','400']) {
+    const r=new Registry(new Budget(base));
+    r.add(v,'identifier');
+    const text=JSON.stringify({status:400,id:'splunk:1'});
+    assert.equal(r.containsProtected(text,true),false);
+    assert.equal(r.containsProtected('account '+v),true);
+    r.add(v,'credential');
+    assert.equal(r.containsProtected(text,true),true);
+  }
+});
+
+test('HIGH-04.1 gate scans canonical wire and decoded diagnostic values even with valid structure',async()=>{
+  const {docs}=await harness(rich).run(input(richRow));
+  for (const [key,value,echo] of protectedExamples) {
+    const r=new Registry(new Budget(base));
+    r.add(value,key==='password'?'credential':'identifier');
+    const candidate=structuredClone(docs);
+    candidate[0].details=[{event:'splunk:1',kind:'MESSAGE',value:'Issue prefix'+echo+'suffix'}];
+    const wire=serializeRequest(candidate);
+    assert.throws(()=>checkWire(wire,candidate,(text,technical)=>{
+      if (r.containsProtected(text,technical)) throw new Error('protected match');
+    }),/protected match/);
+    r.clear();
+  }
+  const wire=serializeRequest(docs);
+  const r=new Registry(new Budget(base));
+  r.add(JSON.parse(wire).files[0].data.slice(5,21),'configured');
+  assert.throws(()=>checkWire(wire,docs,(text,technical)=>{
+    if (r.containsProtected(text,technical)) throw new Error('protected wire');
+  }),/protected wire/);
+});

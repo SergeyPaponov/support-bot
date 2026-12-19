@@ -11,6 +11,12 @@ export function category(key: string): Category | undefined {
   if (/name|mail|phone|address|person|birth|mobile|passport/i.test(key)) return 'personal';
   if (protectedKey(key) || isSensitiveField(key) || /reference|holder|taxid/i.test(key)) return 'identifier';
 }
+function unicodeForms(value:string) {
+  if (/^[\x00-\x7f]*$/.test(value)) return [value];
+  return [...new Set([value,value.normalize('NFC'),value.normalize('NFD'),
+    value.normalize('NFKC'),value.normalize('NFKD')])];
+}
+
 export class Registry {
   #entries = new Map<string, Category>();
   #bytes = 0;
@@ -41,14 +47,7 @@ export class Registry {
     }
   }
   matches(input: unknown, credentialsOnly = false) {
-    const text = String(input);
-    const tokens = new Set(text.split(/[^a-zA-Z0-9]+/));
-    for (const [value, kind] of this.#entries) {
-      this.budget.charge(text.length + value.length + 1);
-      if (credentialsOnly && kind !== 'credential' && kind !== 'configured') continue;
-      if (text === value || (value.length >= 4 ? text.includes(value) : tokens.has(value))) return true;
-    }
-    return false;
+    return this.search(String(input), credentialsOnly, false);
   }
   responseGuard() {
     const copy=new Registry(this.budget);
@@ -56,17 +55,48 @@ export class Registry {
     return copy;
   }
   containsProtected(text:string, verifiedStructure=false) {
-    const tokens = new Set(text.split(/[^a-zA-Z0-9]+/));
+    return this.search(text, false, verifiedStructure);
+  }
+
+  private search(text:string, credentialsOnly:boolean, verifiedStructure:boolean) {
+    // Normalize both sides. Keep the original too, including its exact wire encodings.
+    const forms = unicodeForms(text);
+    const numbers = new Set(forms.flatMap(s=>s.match(/[0-9]+/g) ?? []));
     for (const [value,kind] of this.#entries) {
-      // Only the canonical, schema-checked technical projection can use this mode.
-      // User-derived slots are always checked separately with full matching.
-      if (verifiedStructure && value.length<4 && kind!=='configured' && kind!=='credential') continue;
-      const bytes = Buffer.from(value);
-      const variants = new Set([value, JSON.stringify(value).slice(1,-1), encodeURIComponent(value),
-        bytes.toString('base64'), bytes.toString('base64url'), bytes.toString('hex')]);
+      const credential = kind==='credential' || kind==='configured';
+      if (credentialsOnly && !credential) continue;
+      // Only short technical tokens can collide with canonical IDs, enums and status fields.
+      // Diagnostic values and response prose are separately checked outside this mode.
+      if (verifiedStructure && !credential && /^[A-Za-z0-9]{1,3}$/.test(value)) continue;
+      const variants = new Set<string>();
+      const originals=unicodeForms(value);
+      // Normalizing a Base64 or percent-encoded string cannot recover the width
+      // of the underlying characters. Include the reverse fullwidth form before encoding.
+      const narrow=value.normalize('NFKC');
+      if (/^[!-~]{1,3}$/.test(narrow)) {
+        originals.push([...narrow].map(c=>String.fromCharCode(c.charCodeAt(0)+0xfee0)).join(''));
+      }
+      for (const form of originals) {
+        const bytes = Buffer.from(form);
+        variants.add(form);
+        variants.add(JSON.stringify(form).slice(1,-1));
+        variants.add(encodeURIComponent(form));
+        variants.add(bytes.toString('base64'));
+        variants.add(bytes.toString('base64url'));
+        variants.add(bytes.toString('hex'));
+      }
       for (const v of variants) {
-        this.budget.charge(text.length + v.length);
-        if (kind === 'configured' || v.length >= 4 ? text.includes(v) : tokens.has(v)) return true;
+        // A short business number is distinct from a longer number (e.g. 1 vs 152).
+        // Credentials always use substring matching, regardless of length.
+        if (!credential && /^[0-9]{1,3}$/.test(value) && /^[0-9]{1,3}$/.test(v)) {
+          this.budget.charge(text.length + v.length);
+          if (numbers.has(v)) return true;
+          continue;
+        }
+        for (const source of forms) {
+          this.budget.charge(source.length + v.length + 1);
+          if (source.includes(v)) return true;
+        }
       }
     }
     return false;
