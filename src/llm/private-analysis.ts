@@ -12,6 +12,8 @@ import { parseStructured } from '../sanitization/structured-json.js';
 import { validatePolicy, type Policy } from '../sanitization/policy.js';
 import { withDisclosure } from '../sanitization/transaction-sanitizer.js';
 import { buildOutbound,permissions } from './context-builder.js';
+import { protectAnalysis } from './response-protection.js';
+import type { Registry } from '../sanitization/protected-values.js';
 import { serializeRequest,checkWire } from './outbound-security-gate.js';
 
 type Server = Pick<Config,'LLM_URL'|'LLM_API_KEY'|'LLM_MAX_RESPONSE_BYTES'|'UPSTREAM_TIMEOUT_MS'|
@@ -66,7 +68,8 @@ export function createPrivateAnalysis(options:Options,fetcher:Fetch) {
   if (typeof json!=='string' || Buffer.byteLength(json)>128000) throw failure();
   const diagnostics=diagnosticOptions.parse(parseStructured(json,false,12,12000));
   const sessions=new WeakMap<InternalAnalysisResult,State>();
-  const requests=new WeakMap<ApprovedRequest,string>();
+  type Pending={body:string; guard:Registry; refs:Set<string>};
+  const requests=new WeakMap<ApprovedRequest,Pending>();
 
   async function analyze(text:string,id:string,spec?:string):Promise<InternalAnalysisResult> {
     try {
@@ -93,22 +96,34 @@ export function createPrivateAnalysis(options:Options,fetcher:Fetch) {
     const logger=getLogger();
     const state=sessions.get(handle);
     sessions.delete(handle);
+    let guard:Registry|undefined;
     try {
       if (!state) throw failure();
       const {snapshot,summary,validation,tokens}=state;
-      const body=withDisclosure({policy,config:server,tokens,context:snapshot.context,evidence:snapshot.evidence},
-        (safe,scan)=>{
+      const pending=withDisclosure({policy,config:server,tokens,context:snapshot.context,evidence:snapshot.evidence},
+        (safe,scan,retain)=>{
           const docs=buildOutbound(safe,snapshot.view,summary.analysis,validation,!!summary.findings.length,policy,allow);
-          // The response can only select from these fixed, pre-screened sentences.
+          // Also pre-screen the fixed phrases for legacy connector replies.
           scan(JSON.stringify(recommendations));
-          return checkWire(serializeRequest(docs),docs,scan);
+          const body=checkWire(serializeRequest(docs),docs,scan);
+          guard=retain();
+          // Include withheld diagnostic strings even when their key was not a known credential alias.
+          const visible=new Set(docs[0].details?.map(d=>d.value));
+          for (const event of snapshot.view.evidence) for (const f of event.facts) {
+            if (typeof f.value==='string' && f.value.length>=4 && !visible.has(f.value) &&
+                !/\/(?:method|request_method|http_method|request_content_type|status_code|log_level)$/.test(f.path))
+              guard.add(f.value,'identifier');
+          }
+          const refs=new Set([...docs[0].timeline.map(e=>e.id),...docs[0].evidence.map(e=>e.ref)]);
+          return {body,guard,refs};
         });
       const request=ticket<ApprovedRequest>();
       logger?.emit('info','LLM_GATE_DECISION',{module:'llm',functionName:'prepare',status:'APPROVED',
         eventCount:snapshot.view.timeline.length,durationMs:performance.now()-started});
-      requests.set(request,body);
+      requests.set(request,pending);
       return request;
     } catch {
+      guard?.clear();
       logger?.emit('warn','LLM_GATE_DECISION',{module:'llm',functionName:'prepare',status:'BLOCKED',
         errorCode:'OUTBOUND_BLOCKED',durationMs:performance.now()-started});
       throw failure();
@@ -116,9 +131,10 @@ export function createPrivateAnalysis(options:Options,fetcher:Fetch) {
   }
 
   async function send(request:ApprovedRequest) {
-    const body=requests.get(request);
+    const pending=requests.get(request);
     requests.delete(request);
-    if (!body) throw failure();
+    if (!pending) throw failure();
+    const {body,guard,refs}=pending;
     let tooLarge=false;
     try {
       const text=await requestText(fetcher,'LLM connector',url,{method:'POST',body,
@@ -131,17 +147,27 @@ export function createPrivateAnalysis(options:Options,fetcher:Fetch) {
       });
       const envelope=response.parse(parseStructured(text,false,4,16));
       if (Buffer.byteLength(envelope.response)>maximum) { tooLarge=true; throw failure(); }
-      const codes=answer.parse(parseStructured(envelope.response,false,4,16)).recommendations;
-      if (new Set(codes).size!==codes.length) throw failure();
-      const output=codes.map(code=>recommendations[code]).join('\n');
+      const parsed=parseStructured(envelope.response,false,8,512);
+      const legacy=answer.safeParse(parsed);
+      let output:string;
+      if (legacy.success) {
+        const codes=legacy.data.recommendations;
+        if (new Set(codes).size!==codes.length) throw failure();
+        output=codes.map(code=>recommendations[code]).join('\n');
+        if (guard.containsProtected(output)) throw failure();
+      } else output=protectAnalysis(parsed,refs,guard);
       if (Buffer.byteLength(output)>maximum) { tooLarge=true; throw failure(); }
       return output;
     } catch { throw failure(tooLarge?'LLM_RESPONSE_TOO_LARGE':'LLM_FAILED'); }
+    finally { guard.clear(); refs.clear(); }
   }
   function discard(handle:InternalAnalysisResult|ApprovedRequest) {
     const state=sessions.get(handle as InternalAnalysisResult);
     if (state) state.tokens.length=0;
     sessions.delete(handle as InternalAnalysisResult);
+    const pending=requests.get(handle as ApprovedRequest);
+    pending?.guard.clear();
+    pending?.refs.clear();
     requests.delete(handle as ApprovedRequest);
   }
   return Object.freeze({analyze,inspect,prepare,send,discard});

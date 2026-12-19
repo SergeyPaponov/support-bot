@@ -1,3 +1,4 @@
+import { Budget, headers } from '../sanitization/formats.js';
 import { parseApiReference } from '../api-identity.js';
 import { parseStructured } from '../sanitization/structured-json.js';
 import { record, validateRequest } from '../sanitization/validation.js';
@@ -11,10 +12,47 @@ export type Validation = {
   status:typeof states[number];
   limitation?:'SPEC_MISSING'|'IDENTITY_UNRESOLVED'|'OPERATION_UNRESOLVED'|'BODY_UNAVAILABLE'|'UNSUPPORTED_SPEC';
   findings:{constraint:typeof checks[number]; result:'pass'|'fail'|'not_evaluated'}[];
-  structure?:{version:'SWAGGER_2'|'OPENAPI_3';type:'object'|'array';typePath:string};
+  structure?:{version:'SWAGGER_2'|'OPENAPI_3';type:'object'|'array';typePath:string; properties:Record<string,unknown>; required:string[]};
 };
 function missing(limitation:Validation['limitation']):Validation {
   return {status:'INSUFFICIENT_INFORMATION',limitation,findings:[]};
+}
+
+// Reuse the bounded APIC decoder. Content-Type is a singleton even when the
+// container permits repeated headers. A second source must agree with the first.
+function requestMedia(doc:Record<string,unknown>,limits:Policy['limits']) {
+  try {
+    const values:unknown[]=[];
+    if (doc.request_content_type!==undefined) values.push(doc.request_content_type);
+    if (doc.request_http_headers!==undefined) {
+      const budget=new Budget({version:1,defaultAction:'exclude',freeText:'exclude',rules:[],limits});
+      let input:unknown=doc.request_http_headers;
+      if (typeof input==='string') {
+        budget.text(input);
+        if (/^\s*[[{]/.test(input)) input=parseStructured(input,false,limits.maxDepth,limits.maxNodes);
+      }
+      const field=headers(input,budget)['content-type'];
+      if (field!==undefined) values.push(field);
+    }
+    const params=new Map<string,string>();
+    for (const value of values) {
+      if (typeof value!=='string' || value.length>limits.maxFieldChars || /[\x00-\x1f\x7f,]/.test(value)) return;
+      const [media,...parts]=value.split(';');
+      if (media?.trim().toLowerCase()!=='application/json') return;
+      const seen=new Set<string>();
+      for (const part of parts) {
+        const m=/^([\w.-]+)\s*=\s*(?:"([\w.+-]+)"|([\w.+-]+))$/.exec(part.trim());
+        if (!m) return;
+        const key=m[1]!.toLowerCase();
+        const token=m[2] ?? m[3]!;
+        const v=key==='charset'?token.toLowerCase():token;
+        if (seen.has(key) || (params.has(key) && params.get(key)!==v)) return;
+        seen.add(key);
+        params.set(key,v);
+      }
+    }
+    if (values.length) return 'application/json';
+  } catch { return; }
 }
 
 // A single, explicitly identified public APIC request is required. Never pair across events.
@@ -45,12 +83,11 @@ export async function localValidation(s:InternalSnapshot, plan:AnalysisPlan, tex
   if (typeof method!=='string' || !/^(post|put|patch|delete)$/i.test(method) ||
       methods.some(v=>typeof v!=='string'||v.toLowerCase()!==method.toLowerCase()) ||
       typeof path!=='string' || !path.startsWith('/') || path.length>256 || !Object.hasOwn(spec.paths,path) ||
-      typeof doc.request_content_type!=='string') return missing('OPERATION_UNRESOLVED');
+      !requestMedia(doc,limits)) return missing('OPERATION_UNRESOLVED');
   const verb=method.toLowerCase(), item=spec.paths[path];
   if (!record(item) || '$ref' in item || !record(item[verb])) return missing('OPERATION_UNRESOLVED');
   const op=item[verb];
-  const media=doc.request_content_type.split(';')[0]!.trim().toLowerCase();
-  if (media!=='application/json') return missing('OPERATION_UNRESOLVED');
+  const media='application/json';
   const base='/spec/paths/'+path.replaceAll('~','~0').replaceAll('/','~1')+'/'+verb;
   let schema:unknown, typePath:string;
   if (spec.swagger==='2.0' && !('openapi' in spec)) {
@@ -87,7 +124,9 @@ export async function localValidation(s:InternalSnapshot, plan:AnalysisPlan, tex
     skipped || !findings.length || findings.some(f=>f.result==='not_evaluated') ? 'NOT_EVALUATED' : 'PASSED';
   const validation:Validation={status,findings};
   if (schema.type==='object' || schema.type==='array')
-    validation.structure={version:spec.swagger==='2.0'?'SWAGGER_2':'OPENAPI_3',type:schema.type,typePath};
+    validation.structure={version:spec.swagger==='2.0'?'SWAGGER_2':'OPENAPI_3',type:schema.type,typePath,
+      properties:record(schema.properties)?schema.properties:{},
+      required:Array.isArray(schema.required)?schema.required.filter((v):v is string=>typeof v==='string'):[]};
   return validation;
 }
 

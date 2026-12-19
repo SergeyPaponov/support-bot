@@ -4,7 +4,7 @@ import { parseSplunkResponse } from '../splunk.js';
 import { splunkIndex, eventLimit, byteLimit } from '../splunk-search.js';
 import { buildTransactionContext } from '../transaction/context-builder.js';
 import { diagnosticMetadata, type SanitizedTransactionContext } from '../sanitization/safe-transaction.js';
-import { Budget, decode, headers, type Format } from '../sanitization/formats.js';
+import { Budget, decode, headers, xmlDocument, type Format } from '../sanitization/formats.js';
 import { childPath, policySchema, type Policy } from '../sanitization/policy.js';
 import { templateFields, validTemplate, matchTemplate } from '../sanitization/templates.js';
 import type { Fact } from '../sanitization/transaction-policy.js';
@@ -77,7 +77,11 @@ export function normalizeInternal(text:string, transactionId:string, mapping:unk
           (format!=='headers' && /headers?$/i.test(name)) || /^(uri|uri_path|request_uri)$/.test(name))) {
         if (++layer>budget.limits.layers) throw new RangeError();
         const mode = /headers?$/i.test(name) ? 'headers' : /^(uri|uri_path|request_uri)$/.test(name) ? 'uri' : 'auto';
-        [value,format]=decode(value,mode,budget,depth);
+        if (mode==='auto' && value.trimStart().startsWith('<')) {
+          budget.parse();
+          value=xmlDocument(value.trim(),budget,depth,'internal');
+          format='xml';
+        } else [value,format]=decode(value,mode,budget,depth);
         if (typeof value==='string') budget.text(value);
       }
       if (value && typeof value==='object') {

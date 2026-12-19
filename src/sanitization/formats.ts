@@ -66,7 +66,7 @@ function append(target: Dict, name: string, value: unknown, budget: Budget) {
   }
 }
 
-export function xmlDocument(text: string, budget: Budget, depth: number) {
+export function xmlDocument(text: string, budget: Budget, depth: number, mode: 'internal'|'disclosure' = 'disclosure') {
   const parser = new SaxesParser({ xmlns: true });
   const root = dict();
   const stack: { name: string; children: Dict; text: string }[] = [];
@@ -74,7 +74,8 @@ export function xmlDocument(text: string, budget: Budget, depth: number) {
   function qualified(uri: string, local: string) {
     if (!uri) return local;
     const identity = encodeURIComponent(uri);
-    if (!budget.namespaces.has(identity) || uri === 'http://www.w3.org/2001/XInclude') throw new SyntaxError();
+    if (identity.length>160 || !/^[A-Za-z0-9_.%~-]+$/.test(identity) ||
+        (mode==='disclosure' && !budget.namespaces.has(identity)) || uri === 'http://www.w3.org/2001/XInclude') throw new SyntaxError();
     return '{' + identity + '}' + local;
   }
   parser.on('doctype', () => { throw new SyntaxError(); });

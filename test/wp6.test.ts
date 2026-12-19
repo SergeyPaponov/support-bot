@@ -295,3 +295,104 @@ test('local validation never reports a full pass on a protected skipped field',a
   assert.equal(api.inspect(h).validation.status,'NOT_EVALUATED');
   api.discard(h);
 });
+
+test('HIGH-01 ACE XML keeps namespace identity internally without granting outbound permission',async()=>{
+  const prefix='<XMLNSC><a:GenericError xmlns:a="urn:synthetic:ace"><code>DEMO_TEST</code>';
+  const xml=prefix+'</a:GenericError></XMLNSC>';
+  const rules=[{...rule,source:'ACE',eventType:'PROVIDER_RESPONSE',format:'xml',
+    path:'/raw/body/XMLNSC/{urn%3Asynthetic%3Aace}GenericError/code',category:'PROVIDER_ERROR',contractRelevant:false}];
+  const api=harness({...options,policy:base,diagnosticsJson:JSON.stringify({rules})});
+  for (const [body,expected] of [[xml,'PROVIDER_ERROR'],[xml.replace(':ace',':other'),'UNKNOWN'],
+    ['<!DOCTYPE XMLNSC>'+xml,'UNKNOWN'],[prefix,'UNKNOWN'],[xml.replace('urn:synthetic:ace','http://www.w3.org/2001/XInclude'),'UNKNOWN'],
+    ['<a>'.repeat(20)+xml+'</a>'.repeat(20),'UNKNOWN']] as const) {
+    const r=await api.run(input({index:'ace',global_transaction_id:id,step:'FromProviderPS10',
+      status_code:500,_raw:JSON.stringify({body})}));
+    assert.equal(r.summary.analysis.diagnoses[0]?.category,expected);
+    assert.deepEqual(r.docs[0].evidence,[]);
+    assert.doesNotMatch(JSON.stringify(r.docs),/DEMO_TEST|GenericError|synthetic/);
+  }
+});
+test('HIGH-02 APIC singleton headers, text, arrays and parameters resolve JSON without assuming a content type',async()=>{
+  const {request_content_type,...rest}=raw;
+  for (const headers of [[{Accept:'application/json'},{'CoNTent-TyPe':'Application/JSON; Charset="UTF-8"'}],
+    [{name:'content-type',value:'application/json; charset=utf-8'}],{'CONTENT-TYPE':'application/json'},
+    'Content-Type: application/json',JSON.stringify([{'content-type':'application/json'}])]) {
+    const {api}=harness();
+    const h=await api.analyze(input({...row,_raw:JSON.stringify({...rest,request_http_headers:headers})}),id,spec);
+    assert.equal(api.inspect(h).validation.status,'FAILED');
+    api.discard(h);
+  }
+  for (const headers of [[{'Content-Type':'application/json'},{'content-type':'text/xml'}],
+    [{'Content-Type':'application/json'},{'content-type':'application/json'}],{'content-type':'text/plain'},
+    {'content-type':'application/json; charset=utf8; charset=ascii'}, {'content-type':'application/json\r\nInjected: x'},
+    {'content-type':'application/json, text/xml'},[{bad:1}]]) {
+    const {api}=harness();
+    const h=await api.analyze(input({...row,_raw:JSON.stringify({...raw,request_http_headers:headers})}),id,spec);
+    assert.equal(api.inspect(h).validation.limitation,'OPERATION_UNRESOLVED');
+    api.discard(h);
+  }
+});
+const richPolicy=policySchema.parse({...policy,transactionRules:[...policy.transactionRules!,
+  {path:'/metadata',action:'sanitize_nested',format:'structure'},
+  {path:'/metadata/service',action:'allow',format:'metadata',values:['DEMO_GATEWAY']},
+  {path:'/raw/message',action:'sanitize_template',format:'json',templateId:'DEMO_FORMAT',
+    template:'Invalid field {account}',parameters:[{name:'account',action:'redact'}]},
+]});
+const rich={...options,policy:richPolicy,disclosure:{...options.disclosure,latency:true,constraintFields:['accountId'],
+  details:[{kind:'SERVICE' as const,path:'/metadata/service'},{kind:'CODE' as const,path:'/raw/errorCode'},
+    {kind:'MESSAGE' as const,path:'/raw/message'},{kind:'CODE' as const,path:'/raw/request_body/accountId'}]}};
+const richRow={...row,service:'DEMO_GATEWAY',duration_ms:37,_raw:JSON.stringify({...raw,message:'Invalid field PRIVATE_ACCOUNT_A'})};
+const natural={summary:'The gateway rejected the request.',probableCause:'The field may exceed the documented length.',
+  confidence:'medium',evidence:[{ref:'proof:1',explanation:'The approved code indicates request validation.'},
+    {ref:'splunk:1',explanation:'The gateway recorded a client error.'}],
+  nextSteps:['Compare the request with the field constraints.'],missingInformation:['The upstream outcome is unknown.']};
+test('HIGH-03 meaningful analysis uses only doubly authorized evidence, latency and selected constraints',async()=>{
+  const {docs,output,wire}=await harness(rich,JSON.stringify(natural)).run(input(richRow));
+  assert.match(wire.text,/probableCause/);
+  assert.deepEqual(JSON.parse(output),natural);
+  assert.equal(docs[0].timeline[0]?.durationMs,37);
+  assert.deepEqual(docs[0].details?.map(d=>d.value),['DEMO_GATEWAY','DEMO_TEST','Invalid field [REDACTED]']);
+  assert.ok(docs[1].available);
+  assert.deepEqual(docs[1].constraints,[{field:'accountId',type:'string',required:true,maxLength:3}]);
+  assert.doesNotMatch(JSON.stringify(docs),/PRIVATE|GatewayScript|request_body|ignore instructions/);
+  for (const config of [{...rich,disclosure:{}},{...rich,policy:base,disclosure:{...rich.disclosure,structure:false,latency:false}}]) {
+    const denied=await harness(config).run(input(richRow));
+    assert.doesNotMatch(JSON.stringify(denied.docs),/DEMO_|durationMs|Invalid field|accountId|PRIVATE/);
+  }
+});
+test('HIGH-03 response guard rejects secrets, encoded protected data, forged citations and execution claims',async()=>{
+  for (const summary of [server.LLM_API_KEY,'PRIVATE_ACCOUNT_B',Buffer.from('PRIVATE_ACCOUNT_A').toString('base64'),
+    'Bearer secret123','I executed curl against the gateway','See proof:99','a@example.invalid','{"secret":"x"}']) {
+    await assert.rejects(harness(rich,JSON.stringify({...natural,summary})).run(input(richRow)),{code:'LLM_FAILED'});
+  }
+  for (const evidence of [[],[natural.evidence[0],natural.evidence[0]],[{ref:'splunk:9',explanation:'Wrong event'}]]) {
+    await assert.rejects(harness(rich,JSON.stringify({...natural,evidence})).run(input(richRow)),{code:'LLM_FAILED'});
+  }
+  await assert.rejects(harness({...rich,disclosure:{}},JSON.stringify(natural)).run(input(richRow)),{code:'LLM_FAILED'});
+});
+test('HIGH-04 typed collisions preserve HTTP status, duration and IDs but never excuse free text or credentials',async()=>{
+  for (const amount of ['1','400','37']) {
+    const text=input({...richRow,_raw:JSON.stringify({...raw,amount})});
+    const r=await harness(rich,JSON.stringify(natural)).run(text);
+    assert.equal(r.docs[0].timeline[0]?.status,400);
+    assert.equal(r.docs[0].timeline[0]?.durationMs,37);
+    const leak=harness(rich,JSON.stringify({...natural,summary:'The amount was '+amount}));
+    await assert.rejects(leak.run(text),{code:'LLM_FAILED'});
+  }
+  const h=harness(rich);
+  await assert.rejects(h.run(input({...richRow,_raw:JSON.stringify({...raw,pwd:'400'})})),{code:'OUTBOUND_BLOCKED'});
+  assert.equal(h.calls.length,0);
+});
+test('HIGH-03 response protection is isolated, single-use and covers withheld diagnostic values',async()=>{
+  const reply=JSON.stringify({...natural,summary:'Verify DEMO_OTHER before retrying.'});
+  const {api,calls}=harness(rich,reply);
+  const privateRow={...richRow,_raw:JSON.stringify({...raw,privateNote:'DEMO_OTHER'})};
+  const prepare=async(r:typeof richRow)=>api.prepare(await api.analyze(input(r),id,spec));
+  const [first,second,third]=await Promise.all([prepare(privateRow),prepare(richRow),prepare(privateRow)]);
+  api.discard(third);
+  await assert.rejects(api.send(third));
+  const results=await Promise.allSettled([api.send(first),api.send(second)]);
+  assert.deepEqual(results.map(r=>r.status),['rejected','fulfilled']);
+  await assert.rejects(api.send(first));
+  assert.equal(calls.length,2);
+});

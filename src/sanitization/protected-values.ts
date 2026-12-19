@@ -22,7 +22,7 @@ export class Registry {
     this.budget.charge(text.length);
     const previous = this.#entries.get(text);
     if (previous) {
-      if (kind === 'credential' || kind === 'configured') this.#entries.set(text, kind);
+      if (kind === 'configured' || (kind === 'credential' && previous !== 'configured')) this.#entries.set(text, kind);
       return;
     }
     const size = Buffer.byteLength(text);
@@ -50,9 +50,17 @@ export class Registry {
     }
     return false;
   }
-  containsProtected(text:string) {
+  responseGuard() {
+    const copy=new Registry(this.budget);
+    for (const [value,kind] of this.#entries) copy.add(value,kind);
+    return copy;
+  }
+  containsProtected(text:string, verifiedStructure=false) {
     const tokens = new Set(text.split(/[^a-zA-Z0-9]+/));
     for (const [value,kind] of this.#entries) {
+      // Only the canonical, schema-checked technical projection can use this mode.
+      // User-derived slots are always checked separately with full matching.
+      if (verifiedStructure && value.length<4 && kind!=='configured' && kind!=='credential') continue;
       const bytes = Buffer.from(value);
       const variants = new Set([value, JSON.stringify(value).slice(1,-1), encodeURIComponent(value),
         bytes.toString('base64'), bytes.toString('base64url'), bytes.toString('hex')]);

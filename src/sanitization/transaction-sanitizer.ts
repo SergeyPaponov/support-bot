@@ -17,7 +17,7 @@ type Result = { status: 'BLOCKED'; reason: 'LIMIT' | 'SAFETY_CHECK' } |
 
 // The final gate runs synchronously while the original two-pass registry is still live.
 export function withDisclosure<T>(input: Input,
-  use: (context: SanitizedTransactionContext, check: (text:string)=>void) => T): T {
+  use: (context: SanitizedTransactionContext, check: (text:string, structural?:boolean)=>void, retain:()=>ReturnType<Dispatcher["responseGuard"]>) => T): T {
   const { context: c, evidence: store } = input;
   if (!store.belongsTo(c)) throw new Error();
   const policy = validatePolicy(input.policy);
@@ -28,8 +28,11 @@ export function withDisclosure<T>(input: Input,
     const safe = projectBound(c, store, dispatch, budget, policy, secrets);
     let active = true;
     try {
-      return use(safe, text => {
-        if (!active || dispatch.containsProtected(text)) throw new Error('Disclosure blocked');
+      return use(safe, (text,structural) => {
+        if (!active || dispatch.containsProtected(text,structural)) throw new Error('Disclosure blocked');
+      }, () => {
+        if (!active) throw new Error('Disclosure expired');
+        return dispatch.responseGuard();
       });
     } finally { active = false; }
   } finally {

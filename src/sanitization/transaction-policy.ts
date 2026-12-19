@@ -198,7 +198,8 @@ export class Dispatcher {
     }
   }
 
-  containsProtected(text:string) { return this.#registry.containsProtected(text); }
+  responseGuard() { return this.#registry.responseGuard(); }
+  containsProtected(text:string, structural=false) { return this.#registry.containsProtected(text,structural); }
 
   private approved(value: Scalar, approved: Scalar[]) {
     return approved.includes(value) && !unsafe(String(value)) && !this.#registry.matches(value);
