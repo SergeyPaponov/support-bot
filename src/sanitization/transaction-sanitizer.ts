@@ -83,16 +83,16 @@ function projectBound(c: TransactionContext, store: EvidenceStore, dispatch: Dis
       if (raw.length !== parsed.length) {
         // Single XML, quoted JSON or restricted object only. Never retry invalid strict JSON.
         if (raw.length === 1 && /^\s*(?:<|"|\{\s*')/.test(raw[0]!)) {
-          dispatch.collect(raw[0], '/raw', 'json', facts);
+          dispatch.collectRaw(raw[0], event.source, facts);
           processed++;
         } else {
           dispatch.omit('PARSE_FAILED');
           // Valid siblings of opaque raw parts still contribute to discovery, never to output.
-          for (const object of parsed) dispatch.collect(object,'/raw','json',facts,0,0,[],[],false);
+          for (const object of parsed) dispatch.collectRaw(object, event.source, facts, false);
         }
       } else {
         for (const object of parsed) {
-          dispatch.collect(object, '/raw', 'json', facts);
+          dispatch.collectRaw(object, event.source, facts);
           processed++;
         }
       }

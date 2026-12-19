@@ -79,9 +79,13 @@ export class Dispatcher {
     return ref;
   }
 
+  collectRaw(data: unknown, source: 'APIC' | 'ACE', facts: Fact[], eligible = true) {
+    this.collect(data, '/raw', 'json', facts, 0, 0, [], [], eligible, undefined, source === 'APIC');
+  }
+
   // Pass one visits even denied containers. Only approved scalar candidates are staged.
   collect(data: unknown, path: string, format: Format, facts: Fact[], depth = 0, layer = 0,
-    positions: number[] = [], trail: Format[] = [], eligible = true, inherited?: Category) {
+    positions: number[] = [], trail: Format[] = [], eligible = true, inherited?: Category, apicRoot = false) {
     const b = this.budget;
     try {
       b.node(depth);
@@ -172,6 +176,11 @@ export class Dispatcher {
         for (const k of keys) {
           const descriptor = Object.getOwnPropertyDescriptor(data,k);
           if (!descriptor || !('value' in descriptor)) throw new Error();
+          // APIC uses an exact empty string for an absent top-level body.
+          if (apicRoot && descriptor.value === '' && /^(backend_)?(request|response)_body$/.test(k)) {
+            b.node(depth + 1);
+            continue;
+          }
           const expanded = kind === 'xml' && /^@?\{[^}]+\}/.test(k);
           const field = expanded ? localName(k) : k;
           const safe = /^[#@]?[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/.test(field) && !/^(constructor|prototype)$/i.test(field);

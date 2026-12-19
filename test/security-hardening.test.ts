@@ -390,3 +390,33 @@ test('SEC-13 strict policy keys, bounded collections and decoder defaults surviv
   assert.equal(new Budget(base).limits.layers,3);
   assert.throws(()=>new Budget(base,{layers:7}));
 });
+
+const apicBodyFields = ['request_body','response_body','backend_request_body','backend_response_body'];
+
+test('WP4.2 empty APIC bodies preserve independent approved facts with and without decoder rules', () => {
+  const empty = Object.fromEntries(apicBodyFields.map(field => [field,'']));
+  for (const rules of [[],apicBodyFields.map(field => nested('/raw/'+field,'json'))]) {
+    const policy = make(allow('/raw/code'),...rules);
+    const c = sanitized(prepare([empty,{code:'LEAK99'}],policy));
+    assert.equal(c.sanitizationReport.discovery,'COMPLETE');
+    assert.equal(c.sanitizationReport.detailsWithheld,false);
+    assert.deepEqual(c.evidence.flatMap(e=>e.facts.map(f=>f.value)),['LEAK99']);
+    const protectedResult = sanitized(prepare([{...empty,pwd:'LEAK99'},{code:'LEAK99'}],policy));
+    assert.equal(protectedResult.sanitizationReport.discovery,'COMPLETE');
+    assert.deepEqual(protectedResult.evidence,[]);
+  }
+});
+
+test('WP4.2 non-empty invalid APIC bodies and unrelated empty fields still withhold evidence', () => {
+  const policy = make(allow('/raw/code'));
+  const candidate = {code:'LEAK99'};
+  const cases = apicBodyFields.flatMap(field =>
+    [' ', 'unsupported', '{"pwd":', '<broken>', 'x'.repeat(5000)].map(value => [{[field]:value},candidate]));
+  for (const rows of [...cases,[{other_body:''},candidate],[{nested:{request_body:''}},candidate],
+    [candidate,{request_body:''}]]) { // prepare assigns the second event to ACE.
+    const c = sanitized(prepare(rows,policy));
+    assert.equal(c.sanitizationReport.discovery,'INCOMPLETE');
+    assert.equal(c.sanitizationReport.detailsWithheld,true);
+    assert.deepEqual(c.evidence,[]);
+  }
+});
