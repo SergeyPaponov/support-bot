@@ -1,3 +1,5 @@
+import { correlate } from './links.js';
+import type { Policy } from '../sanitization/policy.js';
 import { parseApiReference } from '../api-identity.js';
 import { ServiceError } from '../contracts.js';
 import { getLogger } from '../observability/context.js';
@@ -29,7 +31,7 @@ function chronological(a: TransactionEvent, b: TransactionEvent) {
 
 export type SearchState = 'UNKNOWN' | 'INCOMPLETE' | 'TRUNCATED' | 'CHECKED';
 export function buildTransactionContext(rows: SplunkResults, transactionId: string, mapping: Mapping,
-  searchMode: SplunkSearchMode = 'error-details', searchState: SearchState = 'UNKNOWN') {
+  searchMode: SplunkSearchMode = 'error-details', searchState: SearchState = 'UNKNOWN', linkLimits?: Policy['limits']) {
   const start = performance.now();
   const limit = eventLimit.parse(mapping.SPLUNK_MAX_EVENTS);
   if (rows.length > limit) throw new ServiceError('LOG_LIMIT_EXCEEDED', `More than ${limit} Splunk events`, 422);
@@ -38,8 +40,9 @@ export function buildTransactionContext(rows: SplunkResults, transactionId: stri
   const events: TransactionEvent[] = [], unverifiedEvents: TransactionEvent[] = [];
   const excludedEvents: string[] = [], ungroupedEvents: string[] = [];
   const groups = new Map<string, string[]>();
-  for (const [i, row] of rows.entries()) {
-    const event = normalizeEvent(row, i, transactionId, searchMode, mapping, evidence, normalizationWarnings);
+  const normalized = rows.map((row,i)=>normalizeEvent(row,i,transactionId,searchMode,mapping,evidence,normalizationWarnings));
+  const searchIds = linkLimits ? correlate(normalized,evidence,transactionId,linkLimits) : [];
+  for (const event of normalized) {
     if (event.correlationStatus !== 'CONFIRMED') {
       correlationWarnings.push({ eventId: event.id, code: event.correlationStatus });
       if (event.correlationStatus === 'UNVERIFIED') unverifiedEvents.push(event);
@@ -82,6 +85,6 @@ export function buildTransactionContext(rows: SplunkResults, transactionId: stri
     unknownSourceEvents: events.filter(e => e.source === 'UNKNOWN').map(e => e.id),
     ungroupedEvents, unverifiedEvents, excludedEvents, errorEvents, correlationWarnings, normalizationWarnings, dataAvailability };
   evidence.bind(context);
-  return { evidence, context };
+  return { evidence, context, searchIds };
 }
 export type TransactionContext = ReturnType<typeof buildTransactionContext>['context'];

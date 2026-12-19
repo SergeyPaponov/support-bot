@@ -15,7 +15,7 @@ function publicError(error: unknown) {
   if (error instanceof ServiceError) return { status: error.status, error: { code: error.code, message: error.message } };
   return { status: 500, error: { code: 'INTERNAL_ERROR', message: 'Internal server error' } };
 }
-export function createApp(config: Config, analyzer: Pick<Analyzer, 'analyzeTransaction'> = new Analyzer(config), options: {
+export function createApp(config: Config, analyzer: Pick<Analyzer, 'analyzeTransaction'> = new Analyzer(config, fetch, undefined, { requireSplunk:true }), options: {
   lifecycle?: Lifecycle; logger?: Logger;
 } = {}) {
   const lifecycle = options.lifecycle ?? new Lifecycle();

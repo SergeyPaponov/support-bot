@@ -2,6 +2,7 @@ import { configuredSecrets, type Config } from './config.js';
 import { currentApicTokens, withApicCredentials } from './apic-auth.js';
 import { analysisInput, ServiceError, transactionAnalysisInput, transactionSearchWindow,
   type AnalysisInput, type LogEntry, type TransactionAnalysisInput } from './contracts.js';
+import { splunkFirst } from './splunk-first.js';
 import { Providers } from './providers.js';
 import type { Fetch } from './http.js';
 import { loadPolicy, type Policy } from './sanitization/policy.js';
@@ -36,7 +37,8 @@ export class Analyzer {
   private active = 0;
   private secrets: string[];
   private policy: Policy;
-  constructor(private config: Config, private fetcher: Fetch = fetch, private now: () => Date = () => new Date()) {
+  constructor(private config: Config, private fetcher: Fetch = fetch, private now: () => Date = () => new Date(),
+    private options: {requireSplunk?: boolean; diagnosticRules?: unknown} = {}) {
     this.providers = new Providers(config, fetcher);
     this.secrets = configuredSecrets(config);
     this.policy = readPolicy(config.DATA_POLICY_FILE);
@@ -60,6 +62,9 @@ export class Analyzer {
     this.active++;
     try {
       const search = { transactionId: request.transaction_id, ...transactionSearchWindow(this.now()) };
+      if (this.options.requireSplunk || this.config.SPLUNK_HOSTNAME || this.config.SPLUNK_TOKEN ||
+          this.config.SPLUNK_INDEX_APIC || this.config.SPLUNK_INDEX_ACE)
+        return await splunkFirst(this.config,this.providers,search,this.policy,this.options.diagnosticRules);
       const logs = await this.providers.apiConnectEvents(search);
       if (!logs.length) throw new ServiceError('TRANSACTION_NOT_FOUND', `Transaction '${request.transaction_id}' was not found in API Analytics within the last 14 days.`, 404);
       const { apiId, identity } = await this.providers.resolveTransactionApi(logs);

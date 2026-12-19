@@ -9,7 +9,7 @@ export type SplunkSearchMode = 'error-details' | 'full-details';
 export const apiFields = ['api_ref', 'api_name', 'api_version', 'org_id', 'org_name', 'catalog_id',
   'catalog_name', 'request_method', 'http_method', 'uri_path', 'transaction_id'] as const;
 export const projection = ['_time', 'index', 'caller', 'service', 'step', 'status', 'exact_time',
-  'global_transaction_id', 'ace_transaction_id', 'log_level', 'error_code', 'error_message', 'provider',
+  'global_transaction_id', 'x-global-transaction-id', 'common-transaction-id', 'common_transaction_id', 'ace_transaction_id', 'log_level', 'error_code', 'error_message', 'provider',
   'is_error', 'status_code', 'returnCode', 'raw_status_code', 'raw_return_code', ...apiFields,
   'latency_info', 'time_to_serve_request', 'processTime', 'duration_ms'] as const;
 
@@ -38,6 +38,8 @@ export function buildSplunkSearch(apic: string, ace: string, id: string, mode: S
     "eval step = coalesce('commonData.event', uri_path)",
     "eval ace_transaction_id = 'commonData.transactionId'",
     "eval global_transaction_id = coalesce(mvdedup(mvappend('commonData.globalTransactionId', global_transaction_id)), 'commonData.globalTransactionId', global_transaction_id)",
+    "eval common_transaction_id = mvdedup(mvappend(common_transaction_id, 'commonData.commonTransactionId', 'request_http_headers{}.common-transaction-id', 'request_http_headers.common-transaction-id'))",
+    "eval global_transaction_id = mvdedup(mvappend(global_transaction_id, 'request_http_headers{}.x-global-transaction-id', 'request_http_headers.x-global-transaction-id'))",
     "eval log_level = 'commonData.logLevel'",
     'eval error_code = errorCode, error_message = errorMessage, provider = providerSystem',
     'eval status = mvdedup(mvappend(status_code, raw_status_code, returnCode, raw_return_code))',

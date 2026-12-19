@@ -5,7 +5,7 @@ import { createServer, type Server } from 'node:http';
 import { spawn } from 'node:child_process';
 import { Lifecycle } from '../src/lifecycle.js';
 import { installShutdown } from '../src/shutdown.js';
-import { config, input, httpInput, headers, analysis, sensitive, captureLogs } from './operational-fixtures.js';
+import { config, input, httpInput, headers, sensitive, captureLogs } from './operational-fixtures.js';
 
 function deferred<T = void>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -85,18 +85,20 @@ test('SIGTERM during initialization cannot transition back to ready', async () =
 });
 
 test('production runtime: REST in-flight analysis completes after real SIGTERM without sensitive logs', { timeout: 15000 }, async t => {
-  const llmStarted = deferred(); const releaseLlm = deferred();
+  const calls:string[] = [];
+  const managementStarted = deferred(); const releaseManagement = deferred();
   const upstream = createServer(async (req, res) => {
     for await (const _chunk of req) { /* consume synthetic request only */ }
+    calls.push(req.url!.split('/')[1]!);
+    if (req.url==='/services/search/jobs') { res.end(JSON.stringify({results:[]})); return; }
     if (req.url?.startsWith('/analytics/')) { res.end(JSON.stringify({ total: 1, events: [{ id: 'event-1', event: {
-      global_transaction_id: input.transactionId, datetime: new URL(req.url, 'http://localhost').searchParams.get('end'), status: 400,
+      global_transaction_id: input.transactionId, datetime: new URL(req.url, 'http://localhost').searchParams.get('end'), status_code: 400,
       api_ref: 'payments:1.0', org_name: 'org', catalog_name: 'catalog',
       customerId: sensitive[6], request_body: { accountNumber: sensitive[7] },
     } }] })); return; }
-    if (req.url?.startsWith('/spec/')) { res.end(JSON.stringify({ openapi: '3.0.3', info: { version: '1.0', 'x-ibm-name': 'payments' }, paths: {} })); return; }
-    if (req.url === '/llm') {
-      llmStarted.resolve(); await releaseLlm.promise;
-      res.end(JSON.stringify({ success: true, response: analysis })); return;
+    if (req.url?.startsWith('/spec/')) {
+      managementStarted.resolve(); await releaseManagement.promise;
+      res.end(JSON.stringify({ openapi: '3.0.3', info: { version: '1.0', 'x-ibm-name': 'payments' }, paths: {} })); return;
     }
     res.statusCode = 404; res.end();
   });
@@ -105,6 +107,7 @@ test('production runtime: REST in-flight analysis completes after real SIGTERM w
   const origin = `http://127.0.0.1:${addr.port}`;
   const env = { ...process.env, ...Object.fromEntries(Object.entries(config).map(([k, v]) => [k, String(v)])),
     HOST: '127.0.0.1', PORT: '0', SHUTDOWN_TIMEOUT_MS: '10000', NO_PROXY: '127.0.0.1,localhost,::1',
+    SPLUNK_HOSTNAME: origin, SPLUNK_INDEX_APIC:'api', SPLUNK_INDEX_ACE:'ace', SPLUNK_TOKEN:sensitive[1]!,
     APIC_PLATFORM_URL: origin, APIC_SPEC_URL_TEMPLATE: origin + '/spec/{apiId}', LLM_URL: origin + '/llm' };
   // Do not let unrelated host settings introduce external files or real data.
   delete (env as NodeJS.ProcessEnv).DATA_POLICY_FILE;
@@ -119,7 +122,7 @@ test('production runtime: REST in-flight analysis completes after real SIGTERM w
   const exit = once(child, 'exit');
   const close = once(child, 'close');
   t.after(async () => {
-    releaseLlm.resolve();
+    releaseManagement.resolve();
     if (child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await exit; }
     upstream.closeAllConnections(); await new Promise<void>(resolve => upstream.close(() => resolve()));
   });
@@ -130,14 +133,19 @@ test('production runtime: REST in-flight analysis completes after real SIGTERM w
   const response = fetch(base + '/api/analyze', {
     method: 'POST', headers, body: JSON.stringify(httpInput),
   });
-  await llmStarted.promise;
+  await Promise.race([managementStarted.promise,response.then(res=>{
+    throw new Error('Analysis ended before Management with HTTP '+res.status);
+  })]);
   child.kill('SIGTERM'); await shutdownStarted.promise;
-  assert.equal(child.exitCode, null, 'must remain alive while mock LLM is blocked');
+  assert.equal(child.exitCode, null, 'must remain alive while mock Management is blocked');
   child.kill('SIGTERM'); // Real repeated signal, while the request is held by the barrier.
-  releaseLlm.resolve();
+  releaseManagement.resolve();
   const result = await response; assert.equal(result.status, 200);
   const json = await result.json();
   assert.equal(json.transactionId, input.transactionId);
+  assert.deepEqual(calls,['services','analytics','spec']);
+  assert.ok(json.warnings.includes('LLM_RELEASE_PENDING'));
+  assert.match(json.analysis,/HTTP 400/);
   assert.deepEqual(await exit, [0, null]);
   // close waits for stdout/stderr pipes too, unlike exit.
   await close;

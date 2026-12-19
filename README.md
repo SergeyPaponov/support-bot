@@ -2,24 +2,31 @@
 
 TypeScript-сервер диагностики API-транзакций. Сервис анализа доступен только через HTTP REST API (`POST /api/analyze`). MCP server, transport и SDK удалены; маршрут `/mcp` больше не обслуживается. Публичные `GET /healthz` и `GET /readyz` сохранены.
 
-Контейнеризация и ручное развёртывание на OpenShift: [WP2: build, manifests, policy/CA mounts и проверки](deploy/openshift/README.md). Production image собирается через `docker build -f Containerfile -t support-bot:wp2 .`; повторяемый container smoke test — `node scripts/container-smoke.mjs support-bot:wp2`.
+## WP7 — Splunk-first для POST /api/analyze
 
-Целевая версия: **API Connect 10.0.8.10**. Источник логов — только нативный Analytics API API Connect, доступный через Platform API host (тот же API используется интерфейсом API Manager). Management API предоставляет спецификации. Прямое подключение к DataPower больше не требуется. LLM-коннектор принимает prompt в `text` и два base64-файла в `files`.
-
-Для анализа настройки Splunk необязательны. REST API не вызывает клиент Splunk даже при заполненных настройках. Для совместимости REST поле `sources.splunk` сохранено и всегда равно `0`; логи имеют IDs `apic:*`. Успешный пустой поиск Analytics возвращает `404 TRANSACTION_NOT_FOUND`, ошибка Analytics прерывает анализ; fallback на другой источник отсутствует. Swagger извлекается из draft API, а коннектор возвращает Markdown в поле `analysis`; sanitization policy и auth сохранены. Observability и защита размера LLM response описаны ниже.
+REST сначала ищет транзакцию в индексах API Connect и ACE. Нужны `SPLUNK_HOSTNAME`, `SPLUNK_TOKEN` и два разных индекса `SPLUNK_INDEX_APIC`, `SPLUNK_INDEX_ACE`. Неполная конфигурация даёт `SPLUNK_CONFIG`. Проверка готовности процесса доступность источников не проверяет. Внутренний Analytics-only вызов сохранён для совместимости отдельно созданного Analyzer без настроек Splunk.
 
 ```mermaid
 flowchart LR
-  Client[HTTP клиент] --> Server[Support Bot]
-  Server --> Analytics[API Connect Analytics: события транзакций]
-  Analytics --> Identity[API identity: api_ref / api_name]
-  Identity --> APIC[API Connect: Swagger / OpenAPI]
-  Analytics --> Context[Маскирование и сбор контекста]
-  APIC --> Context
-  Context --> LLM[LLM HTTP-коннектор]
-  LLM --> Validate[Проверка JSON и ссылок на данные]
-  Validate --> Client
+  Client[HTTP клиент] --> Server[Валидация и окно UTC]
+  Server --> Splunk[Splunk error-details]
+  Splunk --> Chain[Корреляция APIC и ACE]
+  Chain -->|Нужно дополнение| Analytics[APIC Analytics]
+  Analytics --> Engine[Детерминированный анализ]
+  Chain --> Engine
+  Engine -->|По плану| Management[Swagger / OpenAPI]
+  Management --> Validation[Локальная проверка]
+  Validation --> Report[Markdown]
+  Engine --> Report
 ```
+
+Все поиски используют одно абсолютное окно 14 суток. После первого запроса допускаются ещё четыре поиска по проверенным общим и локальным ACE ID. Связи выводятся от точного глобального ID через `common-transaction-id` и `commonData.transactionId`. Конфликт исключает связь. Наблюдения backend доступны через события ACE ToProvider и FromProvider. Совпадение текста в payload связь не устанавливает. Лимиты числа строк и байтов применяются также к объединённым данным. Поиск сохраняет успешные шаги без подробного _raw. Счётчик WP2 подтверждает доставку строк конкретного поиска. Полнота самой индексации остаётся неизвестной.
+
+Analytics дополняет отсутствующие APIC события и неполные ошибки. Только два успешных пустых поиска дают 404. При отсутствии однозначной связи возвращается 422 CHAIN_INCOMPLETE. Для частичной цепочки с подтверждёнными событиями анализ содержит предупреждения. Источник спецификации выбирается по плану WP5. Ошибка обязательной спецификации даёт 502 SWAGGER_UNAVAILABLE, для необязательной сохраняются наблюдения с предупреждением. При неизвестной идентичности API поле apiId равно UNKNOWN.
+
+WP7 использует исходные данные внутри WP6. REST формирует Markdown из типизированных наблюдений и локальных выводов. Реестр диагностических правил по умолчанию пуст. Доверенный код может передать diagnosticRules в конструктор Analyzer. Транспорт LLM отключён, в warnings возвращается LLM_RELEASE_PENDING. Выдача разрешений на отправку требует независимой проверки WP6 и согласования политики. Для косвенных связей исходный глобальный ID отсутствует, и действующий шлюз WP6 не разрешает их отправку.
+
+Ниже сохранены контракты прежних этапов WP1–WP6. При расхождениях для REST действует этот раздел WP7. Инструкции контейнеризации WP2 и прежний container smoke с обязательным вызовом LLM требуют отдельной актуализации перед релизом.
 
 ## Запуск
 
@@ -83,10 +90,10 @@ curl http://127.0.0.1:3000/api/analyze \
 
 Сервер один раз фиксирует текущий UTC timestamp для принятого анализа. Analytics получает `end` = этот момент и `start` = ровно на `14 × 24 × 60 × 60 × 1000` ms раньше, в ISO 8601 с `Z` и миллисекундами. Все страницы используют одинаковое окно; DST и локальный часовой пояс на расчёт не влияют. Публичный ключ всегда `transaction_id`, но поле точного поиска остаётся серверным `APIC_TRANSACTION_FIELD`: по умолчанию `global_transaction_id`, опционально `transaction_id`. Используется прежний фильтр `equals:`.
 
-Успешный поиск без событий возвращает HTTP 404:
+Если Splunk и Analytics успешно завершили поиск без событий, сервер возвращает HTTP 404.
 
 ```json
-{"error":{"code":"TRANSACTION_NOT_FOUND","message":"Transaction 'abc-123-xyz' was not found in API Analytics within the last 14 days."}}
+{"error":{"code":"TRANSACTION_NOT_FOUND","message":"Transaction not found within the last 14 days"}}
 ```
 
 При пустой выборке Management и LLM не вызываются. Connectivity/timeout, HTTP errors и некорректные Analytics responses не превращаются в 404. Сохраняются полная пагинация, повторная проверка transaction ID/времени, агрегирование событий, лимит 200 событий и 20 страниц. Лимиты не снимаются для 14-дневного окна: переполнение даёт существующую ошибку, без частичного анализа.
@@ -112,23 +119,19 @@ APIC_SPEC_URL_TEMPLATE=https://platform.example/api/orgs/{org}/drafts/draft-apis
 
 При обновлении замените старый template в существующей runtime-конфигурации: автоматического переписывания `.env` нет. Явно заданные legacy templates с `{apiId}` остаются совместимыми с прежним catalog/custom routing и прежним name-list fallback (`APIC_API_LIST_URL_TEMPLATE` с `{apiName}` либо вывод из `/apis/{apiId}/document`). В draft-режиме list template не используется.
 
-Резолвинг API меняет только получение входов для анализа. Sanitization policy, authentication, concurrency и upstream timeout сохранены. Markdown-контракт заменяет прежний JSON diagnosis/evidence validation; ограничения размера LLM response и observability продолжают действовать. Transaction ID в требуемом сообщении 404 — часть HTTP error response; logging masker скрывает его в DEBUG response body и использует только process-local `transactionRef` для корреляции.
-
-Ответ HTTP 200:
+Пример структуры ответа HTTP 200 для неполной цепочки
 
 ```json
 {
   "transactionId": "tx-42",
   "apiId": "payments:1.0",
-  "analysis": "### Анализ\nGateway отклонил запрос без обязательного заголовка (apic:1).\n\n### Пример исправления\n```bash\ncurl --request POST '<API_BASE_URL><API_PATH>' --header 'X-Client-Id: <REQUIRED_VALUE>'\n```\n\n### Ожидаемый ответ (пример)\n```http\nHTTP/1.1 200 OK\n```\nПуть и значения необходимо сверить со спецификацией.\n",
-  "sources": { "splunk": 0, "apiConnect": 1, "specification": "API Connect" },
-  "warnings": []
+  "analysis": "### FAILURE_OBSERVED\n- APIC_TRANSACTION HTTP 500 (splunk:1)\n- UNKNOWN (splunk:1, LOW)\n- GENERAL_ERROR_ANALYSIS\n- Contract validation NOT_EVALUATED",
+  "sources": { "splunk": 1, "apiConnect": 0, "specification": "Not required" },
+  "warnings": ["LLM_RELEASE_PENDING", "NO_ACE", "CHAIN_INCOMPLETE", "UPSTREAM_UNVERIFIED"]
 }
 ```
 
-Это пример формата, а не результат проверки реальной транзакции. Для application errors 4xx prompt запрашивает объяснение, corrected curl и пример ожидаемого ответа. Для других ошибок не требуется искусственно исправлять клиентский запрос. При недостаточных данных модель должна обозначать ограничения; secrets, неизвестные и защищённые значения заменяются placeholders. Причина и примеры — вывод LLM, не доказательство и не проверенный исполняемый запрос. Сервер curl не выполняет. Проверяются envelope, непустой текст и byte limits; свободный Markdown больше не проходит JSON diagnosis/evidence-pointer validation и не получает принудительный `confidence=low`. Упоминания log IDs и спецификации в тексте не проверяются автоматически.
-
-Ошибки REST: `400` некорректный ввод, `401` авторизация, `403` Origin, `404` транзакция не найдена за последние 14 суток, `422` превышен бюджет контекста/логов или API identity неоднозначна, `429` заняты слоты анализа, `502` ошибка источника, спецификации или LLM, `503` приложение ещё не готово или останавливается. Ответ: `{"error":{"code":"...","message":"..."}}`. Ошибка обязательного источника прерывает анализ; `TRANSACTION_NOT_FOUND` возвращается только после успешного пустого поиска Analytics.
+Ошибки REST: `400` некорректный ввод, `401` авторизация, `403` Origin, `404` транзакция не найдена за последние 14 суток, `422` превышен бюджет контекста/логов или API identity неоднозначна, `429` заняты слоты анализа, `502` ошибка источника, спецификации или LLM, `503` приложение ещё не готово или останавливается. Ответ: `{"error":{"code":"...","message":"..."}}`. Ошибка обязательного источника прерывает анализ; `TRANSACTION_NOT_FOUND` возвращается только после успешных пустых поисков Splunk и Analytics.
 
 ## Контракты интеграций и текущие ограничения
 

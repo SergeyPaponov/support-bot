@@ -27,7 +27,7 @@ export class Providers {
     return searchSplunk(this.config, input, this.fetcher);
   }
   private get(name: string, url: string, accept = 'application/json, application/yaml, text/yaml') {
-    return requestApicText(this.tokens, this.fetcher, name, url, { headers: { accept } }, this.config.UPSTREAM_TIMEOUT_MS);
+    return requestApicText(this.tokens, this.fetcher, name, url, { headers: { accept } }, this.config.UPSTREAM_TIMEOUT_MS, !!this.config.SPLUNK_HOSTNAME);
   }
   async apiConnectEvents(input: AnalyticsSearchInput): Promise<LogEntry[]> {
     return getApiConnectEvents(this.config, input, this.fetcher, this.tokens);

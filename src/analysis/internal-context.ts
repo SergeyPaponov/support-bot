@@ -30,7 +30,7 @@ export function immutable<T>(v:T):T {
 
 // Only accept the bounded transport representation. No caller-supplied (context, store) pair.
 export function normalizeInternal(text:string, transactionId:string, mapping:unknown, limits:Policy['limits'],
-  trustedTemplates:unknown = []) {
+  trustedTemplates:unknown = [], linkTransactions = false) {
   const m = settings.parse(mapping);
   limits=policySchema.shape.limits.parse(limits);
   transactionAnalysisInput.parse({transaction_id:transactionId});
@@ -39,7 +39,7 @@ export function normalizeInternal(text:string, transactionId:string, mapping:unk
   const templates = z.array(template).max(32).parse(trustedTemplates);
   if (new Set(templates.map(t=>t.templateId)).size !== templates.length) throw new TypeError();
   const rows = parseSplunkResponse(text,m.SPLUNK_MAX_EVENTS);
-  const {context:c,evidence:store} = buildTransactionContext(rows,transactionId,m,m.mode,'CHECKED');
+  const {context:c,evidence:store} = buildTransactionContext(rows,transactionId,m,m.mode,'CHECKED',linkTransactions ? limits : undefined);
   store.seal();
   const limited = new Set(c.normalizationWarnings.filter(w=>w.code==='RAW_LIMIT').map(w=>w.eventId));
   const metadata = diagnosticMetadata.parse({

@@ -108,13 +108,18 @@ export class ApicTokenManager implements ApicTokenProvider {
 
 /** Resource requests only: at most one 401-related retry, without recursion. */
 export const requestApicText = traceFunction('apic-auth', 'requestApicText', async function(
-  tokens: ApicTokenProvider, fetcher: Fetch, name: string, url: string, init: RequestInit, timeout: number,
+  tokens: ApicTokenProvider, fetcher: Fetch, name: string, url: string, init: RequestInit, timeout: number, privateResponse = false,
 ): Promise<string> {
   const send = async (token: string, retryAttempt: number) => {
     rememberToken(token);
     const headers = Object.fromEntries(new Headers(init.headers));
     headers.authorization = `Bearer ${token}`;
-    return requestText(fetcher, name, url, { ...init, headers }, timeout, { retryAttempt });
+    let partial = false;
+    const text = await requestText(fetcher, name, url, { ...init, headers }, timeout, { retryAttempt,
+      ...(privateResponse ? { logResponseBody:false, onResponse:(status:number)=>{ partial = status===206; }, sanitizeTransportError:(error:unknown) =>
+        error instanceof UpstreamHttpError ? error : new ServiceError('UPSTREAM_UNAVAILABLE','Private upstream unavailable') } : {}) });
+    if (partial) throw new ServiceError('UPSTREAM_INVALID_RESPONSE','Incomplete resource response');
+    return text;
   };
   const token = await tokens.getAccessToken();
   try { return await send(token, 0); }

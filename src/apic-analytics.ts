@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { Config } from './config.js';
 import { ServiceError, type AnalyticsSearchInput, type LogEntry } from './contracts.js';
 import { parseJson, type Fetch } from './http.js';
+import { parseStructured } from './sanitization/structured-json.js';
 import { requestApicText, type ApicTokenProvider } from './apic-auth.js';
 
 const pageSchema = z.object({
@@ -30,8 +31,11 @@ export async function getApiConnectEvents(config: Config, input: AnalyticsSearch
     url.searchParams.set('offset', String(entries.length));
     const text = await requestApicText(tokens, fetcher, 'API Connect Analytics', url.href, {
       headers: { accept: 'application/json' },
-    }, config.UPSTREAM_TIMEOUT_MS);
-    const parsed = pageSchema.safeParse(parseJson(text, 'API Connect Analytics'));
+    }, config.UPSTREAM_TIMEOUT_MS, !!config.SPLUNK_HOSTNAME);
+    let pageData:unknown;
+    try { pageData = config.SPLUNK_HOSTNAME ? parseStructured(text,false,64,262144) : parseJson(text,'API Connect Analytics'); }
+    catch { throw new ServiceError('UPSTREAM_INVALID_RESPONSE','Invalid Analytics response'); }
+    const parsed = pageSchema.safeParse(pageData);
     if (!parsed.success) throw new ServiceError('UPSTREAM_INVALID_RESPONSE', 'API Connect Analytics must return {total, events: [...]}');
     const data = parsed.data;
     if (data.total > 200) throw new ServiceError('LOG_LIMIT_EXCEEDED', 'More than 200 API Connect events; narrow the time range', 422);
