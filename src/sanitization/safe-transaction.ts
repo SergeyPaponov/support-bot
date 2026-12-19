@@ -53,6 +53,7 @@ const schema = z.object({
   sanitizationReport: z.object({
     status: z.enum(['SANITIZED','SANITIZED_WITH_OMISSIONS']), policyVersion: z.literal(1),
     events: integer, evidence: integer, retained: integer, redacted: integer, dropped: integer,
+    discovery: z.enum(['COMPLETE','INCOMPLETE']), detailsWithheld: z.boolean(),
     templatesMatched: integer, templatesRejected: integer, pseudonymized: integer, failures: integer, limits: integer, unsupported: integer, warnings: z.array(z.enum(warnings)),
   }).strict(),
 }).strict().brand<'SanitizedTransaction'>();
@@ -85,6 +86,10 @@ function plain(value: unknown, dispatcher: Dispatcher, depth = 0) {
 export function validateProjection(projection: unknown, dispatcher: Dispatcher, secrets: string[]): SanitizedTransactionContext {
   plain(projection,dispatcher);
   const out = schema.parse(projection);
+  const report = out.sanitizationReport;
+  if (report.detailsWithheld !== dispatcher.incomplete || (report.discovery === 'INCOMPLETE') !== dispatcher.incomplete ||
+      (dispatcher.incomplete && (out.evidence.length || report.retained || report.pseudonymized ||
+        report.templatesMatched || report.status !== 'SANITIZED_WITH_OMISSIONS'))) throw new Error();
   const ids = new Map(out.timeline.map(e => [e.eventId, e.source]));
   const grouped = out.aceTransactions.flatMap(group => group.eventIds);
   const refs = [...ids.keys(), ...out.unverifiedEvents.map(e => e.eventId)];

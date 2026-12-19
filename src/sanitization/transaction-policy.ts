@@ -22,7 +22,11 @@ function receipt(id: string, fact: Fact) {
   return JSON.stringify([id, fact.path, fact.format, fact.trail, fact.positions, fact.value, fact.templateId, fact.parameters]);
 }
 
+// Only the XML decoder may create expanded names in an eligible path.
+const localName = (key: string) => key.replace(/^@?\{[^}]+\}/, '');
 export class Dispatcher {
+  #incomplete = false;
+  get incomplete() { return this.#incomplete; }
   #scope = new ProtectionScope();
   #references = new Map<string,string>();
   #issued = new Set<string>();
@@ -54,6 +58,7 @@ export class Dispatcher {
     return this.#rules.get(path);
   }
   omit(code: Warning) {
+    if (['LIMIT','RAW_LIMIT','PARSE_FAILED','UNSUPPORTED'].includes(code)) this.#incomplete = true;
     this.codes.add(code); this.counts.dropped++;
     if (code === 'REDACTED') this.counts.redacted++;
     if (code === 'PARSE_FAILED') this.counts.failures++;
@@ -80,9 +85,10 @@ export class Dispatcher {
     const b = this.budget;
     try {
       b.node(depth);
-      const key = path.split('/').at(-1)!;
+      const key = localName(path.split('/').at(-1)!);
       const rule = this.rule(path);
-      const restricted = this.restricted(key);
+      const restricted = this.restricted(key) || (format === 'headers' && key === 'x-ibm-client-id');
+      const apicHeaders = format !== 'headers' && /^(request_http|response_http|backend_request|backend_response)_headers$/i.test(key);
       const denied = !rule || rule.action === 'exclude' || rule.action === 'redact';
       const sensitivity = restricted || inherited === 'credential' ? 'credential' :
         category(key) ?? inherited ?? (rule?.action === 'pseudonymize' || rule?.action === 'redact' ||
@@ -102,7 +108,8 @@ export class Dispatcher {
           eligible = false;
         }
       }
-      if (rule?.action === 'sanitize_template' && typeof data === 'string' && rule.format === format) {
+      if (apicHeaders && nested?.format !== 'headers') eligible = false;
+      if (!apicHeaders && rule?.action === 'sanitize_template' && typeof data === 'string' && rule.format === format) {
         b.charge(data.length + rule.template.length);
         const captures = matchTemplate(rule,data);
         if (!captures) {
@@ -129,11 +136,11 @@ export class Dispatcher {
       }
       if (eligible && !nested) { this.omit('FORMAT_MISMATCH'); eligible = false; }
       let kind = format;
-      const mode = nested?.format ?? (/headers?$/i.test(key) ? 'headers' :
+      const mode = apicHeaders ? 'headers' : nested?.format ?? (/headers?$/i.test(key) ? 'headers' :
         /^(uri|url|uri_path|request_uri)$/i.test(key) ? 'uri' : 'auto');
       if (typeof data === 'string') {
-        if (mode === 'structure' || (!eligible && mode === 'auto' && !/^\s*[<{"[]/.test(data))) {
-          if (eligible) this.omit('UNSUPPORTED');
+        if (mode === 'structure' || (!nested && mode === 'auto' && !/^\s*[<{"[]/.test(data))) {
+          if (nested || /(?:^|_)(?:body|payload)$/i.test(key)) this.omit('UNSUPPORTED');
           return;
         }
         do {
@@ -165,10 +172,12 @@ export class Dispatcher {
         for (const k of keys) {
           const descriptor = Object.getOwnPropertyDescriptor(data,k);
           if (!descriptor || !('value' in descriptor)) throw new Error();
-          const safe = /^[#@]?[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/.test(k) && !/^(constructor|prototype)$/i.test(k);
+          const expanded = kind === 'xml' && /^@?\{[^}]+\}/.test(k);
+          const field = expanded ? localName(k) : k;
+          const safe = /^[#@]?[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/.test(field) && !/^(constructor|prototype)$/i.test(field);
           if (!safe) this.omit('DENIED');
           this.collect(descriptor.value, childPath(path,safe ? k : '?'), kind, facts, depth+1, layer, positions,
-            route, eligible && safe, this.restricted(k) ? 'credential' : sensitivity ?? category(k));
+            route, eligible && safe, this.restricted(field) ? 'credential' : sensitivity ?? category(field));
         }
       }
     } catch (error) {
@@ -198,12 +207,17 @@ export class Dispatcher {
     return { templateId: rule.templateId, parameters, value };
   }
   enforce(ids: Map<Fact[],string>) {
+    if (this.incomplete) {
+      this.counts.dropped += this.#pending.length;
+      this.#pending.length = 0;
+      return;
+    }
     for (const {facts,path,format,trail,positions,value,captures} of this.#pending) {
       this.budget.node(0);
       const rule = this.rule(path);
       const base = { path, format, trail, positions };
       let fact: Fact | undefined;
-      if (rule?.action === 'allow' && !path.split('/').some(category) && this.approved(value,rule.values)) {
+      if (rule?.action === 'allow' && !path.split('/').map(localName).some(category) && this.approved(value,rule.values)) {
         fact = { ...base, value }; this.counts.retained++;
       } else if (rule?.action === 'pseudonymize') {
         const ref = this.pseudonym(rule.namespace,value);
@@ -222,7 +236,7 @@ export class Dispatcher {
     this.budget.node(0);
     if (!this.#receipts.has(receipt(id,fact))) return false;
     const parts = fact.path.split('/').slice(1);
-    if (parts.some(k => this.restricted(k)) || parts.filter(k => k === '[]').length !== fact.positions.length ||
+    if (parts.some(k => this.restricted(localName(k))) || parts.filter(k => k === '[]').length !== fact.positions.length ||
         fact.trail.length !== parts.length - 1 || fact.trail.at(-1) !== fact.format) return false;
     let source: Format = parts[0] === 'raw' ? 'json' : parts[0] === 'metadata' ? 'metadata' : 'latency';
     for (const [i,kind] of fact.trail.entries()) {
@@ -233,7 +247,7 @@ export class Dispatcher {
     const rule = this.rule(fact.path);
     if (!rule || !('format' in rule) || rule.format !== fact.format) return false;
     if (rule.action === 'pseudonymize') return this.#issued.has(rule.namespace + ':' + fact.value);
-    if (rule.action === 'allow') return !parts.some(category) && this.approved(fact.value,rule.values);
+    if (rule.action === 'allow') return !parts.map(localName).some(category) && this.approved(fact.value,rule.values);
     if (rule.action !== 'sanitize_template' || rule.templateId !== fact.templateId ||
         !fact.parameters || fact.parameters.length !== rule.parameters.length ||
         fact.value !== renderTemplate(rule,fact.parameters) || this.#registry.matches(fact.value) ||

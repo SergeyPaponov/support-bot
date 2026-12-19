@@ -59,6 +59,7 @@ function projectBound(c: TransactionContext, store: EvidenceStore, dispatch: Dis
   let processed = 0;
   for (const event of c.events) {
     if (event.correlationStatus !== 'CONFIRMED' || event.globalTransactionId !== c.transactionId) throw new Error();
+    if (limited.has(event.id)) dispatch.omit('RAW_LIMIT');
     if (event.source === 'UNKNOWN') { dispatch.omit('DENIED'); continue; }
     const row = store.original(event.id)!;
     const facts: Fact[] = [];
@@ -71,8 +72,7 @@ function projectBound(c: TransactionContext, store: EvidenceStore, dispatch: Dis
     };
     const selected = Object.fromEntries(Object.entries(metadata).filter(([, v]) => v != null));
     if (Object.keys(selected).length) dispatch.collect(selected, '/metadata', 'metadata', facts);
-    if (limited.has(event.id)) { dispatch.omit('RAW_LIMIT'); }
-    else {
+    if (!limited.has(event.id)) {
       for (const observation of event.latency) {
         const values = store.latency(observation);
         if (values) dispatch.collect({ [observation.field]: values }, '/latency', 'latency', facts);
@@ -102,6 +102,7 @@ function projectBound(c: TransactionContext, store: EvidenceStore, dispatch: Dis
   dispatch.enforce(new Map(evidence.map(e => [e.facts,e.eventId])));
   const report = {
     status: dispatch.codes.size ? 'SANITIZED_WITH_OMISSIONS' : 'SANITIZED',
+    discovery: dispatch.incomplete ? 'INCOMPLETE' : 'COMPLETE', detailsWithheld: dispatch.incomplete,
     policyVersion: policy.version, events: timeline.length, evidence: processed,
     ...dispatch.counts, warnings: [...dispatch.codes],
   };

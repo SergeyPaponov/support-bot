@@ -12,7 +12,7 @@ const shape = z.object({
 }).strict();
 const pathSchema = z.string().max(512).refine(s => s.startsWith('/') && !/~(?![01])/.test(s), 'Expected a JSON Pointer path, with optional * or ** segments');
 // Only literals can release data. Wildcards are reserved for terminal denials.
-const transactionPath = z.string().max(256).regex(/^\/(raw|metadata|latency)(?:\/(?:[@#]?[A-Za-z][A-Za-z0-9_.-]{0,63}|\[\]|\*\*?))*$/);
+const transactionPath = z.string().max(256).regex(/^\/(raw|metadata|latency)(?:\/(?:(?:#|@?(?:\{[A-Za-z0-9_.%~-]{1,160}\})?)[A-Za-z][A-Za-z0-9_.-]{0,63}|\[\]|\*\*?))*$/);
 export const evidenceFormat = z.enum(['json','restricted','xml','headers','uri','metadata','latency']);
 const transactionRule = z.discriminatedUnion('action', [
   z.object({ path: transactionPath, action: z.literal('exclude') }).strict(),

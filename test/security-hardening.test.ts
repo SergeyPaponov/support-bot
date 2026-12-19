@@ -146,7 +146,9 @@ test('SEC-05 registry, shared discovery, parsing, mapping and work exhaustion al
     assert.deepEqual(sanitizeTransaction(prepare(rows,example,limits)),{status:'BLOCKED',reason:'LIMIT'});
   }
   const local = sanitized(prepare([{errorCode:'DEMO001',ignored:'x'.repeat(5000)}]));
-  assert.equal(local.evidence[0]?.facts[0]?.value,'DEMO001');
+  assert.equal(sanitized(prepare([{errorCode:'DEMO001'}])).evidence[0]?.facts[0]?.value,'DEMO001');
+  assert.deepEqual(local.evidence,[]);
+  assert.equal(local.sanitizationReport.discovery,'INCOMPLETE');
   assert.ok(local.sanitizationReport.limits);
 });
 test('SEC-05 once exhausted no subsequent decoder or event can run', () => {
@@ -260,7 +262,11 @@ test('SEC-03 unverified, conflicting, and RAW_LIMIT payloads are never consulted
   const input = { ...prepare([],make(allow('/raw/code'))),
     ...buildTransactionContext(rows,'test-tx',{ SPLUNK_INDEX_APIC:'api', SPLUNK_INDEX_ACE:'ace' }) };
   const c = sanitized(input);
-  assert.equal(c.evidence[0]?.facts[0]?.value,'LEAK99');
+  const clean = sanitized({...input,...buildTransactionContext(rows.slice(0,3),'test-tx',
+    { SPLUNK_INDEX_APIC:'api', SPLUNK_INDEX_ACE:'ace' })});
+  assert.equal(clean.evidence[0]?.facts[0]?.value,'LEAK99');
+  assert.deepEqual(c.evidence,[]);
+  assert.equal(c.sanitizationReport.detailsWithheld,true);
   assert.ok(c.sanitizationReport.warnings.includes('RAW_LIMIT'));
 });
 test('header rules accept configured mixed case, with mandatory deny before release', () => {
@@ -283,4 +289,104 @@ test('shared nodes span discovery, release and validation; template work cannot 
 });
 test('non-standard legacy credential keys still defeat explicit release and cross-field aliasing', () => {
   assert.deepEqual(facts([{mySecretField:'LEAK99',code:'LEAK99'}],allow('/raw/mySecretField'),allow('/raw/code')),[]);
+});
+
+test('SEC-09 local discovery failures withhold all candidates in either event order without logging values', async () => {
+  const policy = make(allow('/raw/code'),template,pseudo('/raw/account'),nested('/raw/body'));
+  const candidate = {code:'LEAK99', account:'ACCT555', message:'Account ACCT555 was not found'};
+  const cases: [unknown,Limits][] = [
+    [JSON.stringify({pwd:'LEAK99',padding:'x'.repeat(5000)}),{}],
+    [{a:{b:{pwd:'LEAK99'}}},{depth:2}],
+    [[1,2,3,4,5,{pwd:'LEAK99'}],{collection:5}],
+    [JSON.stringify(JSON.stringify({pwd:'LEAK99'})),{layers:1}],
+    ['{"pwd":"LEAK99"',{}], ['unsupported LEAK99',{}],
+    ['<Error><pwd>LEAK99</Error>',{}], ['<!DOCTYPE x><x/>',{}],
+    ['<x>'.repeat(20) + '</x>'.repeat(20),{}],
+    ['x'.repeat(270000),{}],
+  ];
+  let logs = '';
+  const logger = createLogger({config:{LOG_LEVEL:'trace',LOG_DESTINATION:'stdout'},stdout:s=>{logs+=s;}});
+  assert.equal(sanitized(prepare([candidate],policy)).evidence[0]?.facts.length,3);
+  for (const [body,limits] of cases) for (const rows of [[candidate,{body}],[{body},candidate]]) {
+    const c = runWithLogContext(logger,()=>sanitized(prepare(rows,policy,limits)));
+    assert.equal(c.sanitizationReport.discovery,'INCOMPLETE');
+    assert.equal(c.sanitizationReport.detailsWithheld,true);
+    assert.deepEqual(c.evidence,[]);
+    assert.equal(c.timeline.length,2);
+    assert.equal(c.timeline[0]?.latency[0]?.durationMs,11);
+    assert.deepEqual(c.timeline[0]?.observations[0]?.candidates,[201]);
+    assert.doesNotMatch(JSON.stringify(c),/LEAK99|ACCT555/);
+  }
+  await logger.close();
+  assert.match(logs,/SANITIZATION_FINISHED/);
+  assert.doesNotMatch(logs,/LEAK99|ACCT555/);
+  assert.deepEqual(sanitizeTransaction(prepare([candidate],policy,{nodes:1})),{status:'BLOCKED',reason:'LIMIT'});
+});
+
+test('SEC-09 error-details successful event without raw retains timeline and sibling facts', () => {
+  const common = {index:'api',global_transaction_id:'test-tx'};
+  const c = sanitized({...prepare([],make(allow('/raw/code'))),...buildTransactionContext([
+    {...common,status_code:200},{...common,status_code:500,_raw:'{"code":"LEAK99"}'},
+  ],'test-tx',{SPLUNK_INDEX_APIC:'api',SPLUNK_INDEX_ACE:'ace'},'error-details')});
+  assert.equal(c.timeline.length,2);
+  assert.equal(c.sanitizationReport.discovery,'COMPLETE');
+  assert.equal(c.sanitizationReport.detailsWithheld,false);
+  assert.equal(c.evidence[0]?.facts[0]?.value,'LEAK99');
+});
+
+test('SEC-10 APIC representations discover credentials and retain only approved repeated headers in order', () => {
+  for (const field of ['request_http_headers','response_http_headers','backend_request_headers','backend_response_headers']) {
+    const path = '/raw/'+field;
+    const policy = make(allow('/raw/code'),nested(path,'headers'),nested(path+'/accept','structure','headers'),
+      allow(path+'/accept/[]','headers',['OK','NEXT']),pseudo(path+'/x-ibm-client-id','headers'));
+    for (const value of [
+      [{'X-IBM-Client-Id':'LEAK99'},{Accept:'OK'},{ACCEPT:'NEXT'}],
+      [{name:'X-IBM-Client-Secret',value:'LEAK99'},{name:'accept',value:'OK'},{name:'Accept',value:'NEXT'}],
+      {Authorization:'Bearer LEAK99',accept:['OK','NEXT']},
+      'X-IBM-Client-Secret: LEAK99\r\nAccept: OK\r\naccept: NEXT',
+    ]) {
+      const c = sanitized(prepare([{[field]:value},{code:'LEAK99'}],policy));
+      assert.equal(c.sanitizationReport.discovery,'COMPLETE');
+      assert.deepEqual(c.evidence.flatMap(e=>e.facts.map(f=>f.value)),['OK','NEXT']);
+    }
+  }
+});
+test('SEC-10 malformed APIC entries before or after credentials never leave a partial registry usable', () => {
+  const credential = {'X-IBM-Client-Secret':'LEAK99'};
+  for (const bad of [null,{}, {name:'Authorization'}, {value:'LEAK99'}, {name:'A',value:'B',extra:'x'}, {A:'ok\r\nX: bad'}, {A:42}]) {
+    for (const headers of [[credential,bad],[bad,credential]]) {
+      const c = sanitized(prepare([{code:'LEAK99'},{request_http_headers:headers}],make(allow('/raw/code'))));
+      assert.equal(c.sanitizationReport.discovery,'INCOMPLETE');
+      assert.deepEqual(c.evidence,[]);
+    }
+  }
+});
+
+test('SEC-10 ACE expanded XML names preserve provenance, isolate collisions and protect qualified credentials', () => {
+  const rootPath = '/raw/body/XMLNSC';
+  const path = rootPath+'/{urn%3Asynthetic%3Ageneric}GenericError';
+  const policy = make(nested('/raw/body','xml'),nested(rootPath,'structure','xml'),nested(path,'structure','xml'),
+    nested(rootPath+'/{urn%3Aother}GenericError','structure','xml'),
+    allow(path+'/code','xml',['DEMO001']),allow('/raw/code'));
+  const doc = (uri:string,content:string,attr='') => '<XMLNSC xmlns:n="'+uri+'" xmlns:o="urn:other">'+
+    '<o:GenericError><code>DEMO001</code></o:GenericError><n:GenericError '+attr+'><code>DEMO001</code>'+
+    content+'</n:GenericError></XMLNSC>';
+  for (const [content,attr] of [['<n:pwd>LEAK99</n:pwd>',''],['','n:pwd="LEAK99"']]) {
+    const c = sanitized(prepare([{code:'LEAK99'},{body:doc('urn:synthetic:generic',content!,attr)}],policy));
+    assert.equal(c.sanitizationReport.discovery,'COMPLETE');
+    assert.deepEqual(c.evidence.flatMap(e=>e.facts.map(f=>[f.path,f.format,f.value])),[[path+'/code','xml','DEMO001']]);
+  }
+  for (const uri of ['urn:spoof','urn:synthetic:Generic','http://www.w3.org/2001/XInclude']) {
+    const c = sanitized(prepare([{code:'LEAK99'},{body:doc(uri,'')}],policy));
+    assert.equal(c.sanitizationReport.discovery,'INCOMPLETE');
+    assert.deepEqual(c.evidence,[]);
+  }
+});
+
+test('SEC-13 strict policy keys, bounded collections and decoder defaults survive Zod migration', () => {
+  assert.equal(policySchema.safeParse({...base,extra:true}).success,false);
+  assert.equal(policySchema.safeParse({...base,transactionRules:Array(129).fill(root)}).success,false);
+  assert.equal(policySchema.safeParse({...base,transactionRules:[allow('/raw/code','json',Array(65).fill('OK'))]}).success,false);
+  assert.equal(new Budget(base).limits.layers,3);
+  assert.throws(()=>new Budget(base,{layers:7}));
 });

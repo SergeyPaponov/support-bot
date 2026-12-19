@@ -7,7 +7,7 @@ import { requestApicText, type ApicTokenProvider } from './apic-auth.js';
 const pageSchema = z.object({
   total: z.number().int().nonnegative(),
   offset: z.number().int().nonnegative().optional(),
-  events: z.array(z.record(z.unknown())).max(200),
+  events: z.array(z.record(z.string(), z.unknown())).max(200),
 });
 const datetimeSchema = z.string().datetime({ offset: true });
 
@@ -42,7 +42,7 @@ export async function getApiConnectEvents(config: Config, input: AnalyticsSearch
       throw new ServiceError('UPSTREAM_INVALID_RESPONSE', 'API Connect returned inconsistent pagination');
     for (const row of data.events) {
       // The published Event schema wraps the body in "event"; some deployments flatten it.
-      const body = z.record(z.unknown()).safeParse(row.event === undefined ? row : row.event);
+      const body = z.record(z.string(), z.unknown()).safeParse(row.event === undefined ? row : row.event);
       if (!body.success || !datetimeSchema.safeParse(body.data.datetime).success ||
           !['string', 'number'].includes(typeof body.data[config.APIC_TRANSACTION_FIELD]) ||
           String(body.data[config.APIC_TRANSACTION_FIELD]) !== input.transactionId)

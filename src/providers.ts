@@ -11,7 +11,7 @@ import { traceFunction } from './observability/tracing.js';
 
 const identifyApi = traceFunction('api-identity', 'transactionApiIdentity', transactionApiIdentity);
 
-const objectSchema = z.record(z.unknown());
+const objectSchema = z.record(z.string(), z.unknown());
 const apiListSchema = z.object({
   total_results: z.number().int().nonnegative(),
   results: z.array(z.object({ id: z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,199}$/), name: z.string().min(1), version: z.string().min(1) })).max(100),

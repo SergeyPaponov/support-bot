@@ -17,7 +17,7 @@ const field = z.union([scalar, z.array(scalar)]).nullish();
 const fields = Object.fromEntries(projection.map(key => [key, field])) as Record<typeof projection[number], typeof field>;
 const row = z.object({
   ...fields,
-  latency_info: z.union([field, z.record(z.unknown()), z.array(z.record(z.unknown()))]),
+  latency_info: z.union([field, z.record(z.string(), z.unknown()), z.array(z.record(z.string(), z.unknown()))]),
   index: z.union([z.string(), z.array(z.string())]),
   _raw: z.union([z.string(), z.array(z.string())]).nullish(),
   wp2_count: z.union([z.number().int(), z.string().regex(/^\d+$/)]).optional(),
