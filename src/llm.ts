@@ -1,3 +1,4 @@
+import { LlmRelease } from './llm/release.js';
 import { z } from 'zod';
 import type { Config } from './config.js';
 import { ServiceError } from './contracts.js';
@@ -15,6 +16,7 @@ export const requestCompletion = traceFunction('llm', 'requestCompletion', async
   const url = config.LLM_URL.replaceAll('{org}', encodeURIComponent(config.LLM_ORG ?? ''))
     .replaceAll('{catalog}', encodeURIComponent(config.LLM_CATALOG ?? ''))
     .replaceAll('{connector_id}', encodeURIComponent(config.LLM_CONNECTOR_ID ?? ''));
+  LlmRelease.requireApproval(fetcher,url);
   const { spec, ...logContext } = context;
   const file = (value: unknown) => ({ mimeType: 'text/plain', data: Buffer.from(JSON.stringify(value), 'utf8').toString('base64') });
   await requestText(fetcher, 'LLM connector', url, {

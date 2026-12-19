@@ -7,6 +7,9 @@ metadata:
 data:
   HOST: "0.0.0.0"
   PORT: "3000"
+  SPLUNK_HOSTNAME: "https://splunk.example.com:8089"
+  SPLUNK_INDEX_APIC: "example_apic"
+  SPLUNK_INDEX_ACE: "example_ace"
   APIC_PLATFORM_URL: "https://apic-platform.example.com"
   APIC_ANALYTICS_SERVICE: "analytics-service-name-or-id"
   APIC_ORG: "provider-org-name-or-id"

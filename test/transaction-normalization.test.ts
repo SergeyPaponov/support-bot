@@ -250,3 +250,23 @@ test('CR-04: the raw parsing budget stays independent of the larger response all
   assert.equal(evidence.original('splunk:5')?._raw, raw);
   assert.ok(context.normalizationWarnings.some(w => w.code === 'RAW_LIMIT' && w.eventId === 'splunk:5'));
 });
+
+test('WP7 projected ACE indicators survive absent nested fields and expose conflicting observations',()=>{
+  const {context,evidence} = build([
+    ace('Request',{status_code:200,is_error:0}),
+    ace('Response',{log_level:'Error',error_code:'SYNTH',error_message:'synthetic',is_error:1,_raw:'{}'}),
+    ace('FromProvider',{ace_transaction_id:['A','B'],log_level:['Info','Error'],error_code:['ONE','TWO'],
+      error_message:['first','second'],is_error:1,_raw:'{}'}),
+    ace('Response',{global_transaction_id:[globalId,'other']}),
+  ]);
+  assert.equal(context.events[0]!.detailAvailability,'OMITTED_BY_SEARCH_MODE');
+  assert.equal(evidence.original('splunk:2')!._raw,'{}');
+  for (const e of context.events.slice(1)) {
+    assert.equal(e.detailAvailability,'AVAILABLE');
+    for (const type of ['ACE_ERROR_LOG_LEVEL','EXPLICIT_ERROR_CODE','EXPLICIT_ERROR_MESSAGE'])
+      assert.ok(e.errorIndicators.some(indicator=>indicator.type===type));
+  }
+  for (const field of ['ace_transaction_id','log_level','error_code','error_message'])
+    assert.ok(context.normalizationWarnings.some(w=>w.eventId==='splunk:3' && w.field===field));
+  assert.deepEqual(context.excludedEvents,['splunk:4']);
+});

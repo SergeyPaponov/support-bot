@@ -31,7 +31,7 @@ function chronological(a: TransactionEvent, b: TransactionEvent) {
 
 export type SearchState = 'UNKNOWN' | 'INCOMPLETE' | 'TRUNCATED' | 'CHECKED';
 export function buildTransactionContext(rows: SplunkResults, transactionId: string, mapping: Mapping,
-  searchMode: SplunkSearchMode = 'error-details', searchState: SearchState = 'UNKNOWN', linkLimits?: Policy['limits']) {
+  searchMode: SplunkSearchMode = 'error-details', searchState: SearchState = 'UNKNOWN', linkLimits?: Policy['limits'], local = false) {
   const start = performance.now();
   const limit = eventLimit.parse(mapping.SPLUNK_MAX_EVENTS);
   if (rows.length > limit) throw new ServiceError('LOG_LIMIT_EXCEEDED', `More than ${limit} Splunk events`, 422);
@@ -41,7 +41,7 @@ export function buildTransactionContext(rows: SplunkResults, transactionId: stri
   const excludedEvents: string[] = [], ungroupedEvents: string[] = [];
   const groups = new Map<string, string[]>();
   const normalized = rows.map((row,i)=>normalizeEvent(row,i,transactionId,searchMode,mapping,evidence,normalizationWarnings));
-  const searchIds = linkLimits ? correlate(normalized,evidence,transactionId,linkLimits) : [];
+  const searchIds = linkLimits ? correlate(normalized,evidence,transactionId,linkLimits,local) : [];
   for (const event of normalized) {
     if (event.correlationStatus !== 'CONFIRMED') {
       correlationWarnings.push({ eventId: event.id, code: event.correlationStatus });

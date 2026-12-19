@@ -228,3 +228,18 @@ test('CR-07: allow only known Splunk service codes and discard untrusted transpo
   assert.match(logs, /SPLUNK_CONNECTION/);
   assert.doesNotMatch(logs, /private|Bearer/);
 });
+
+test('WP7 generated SPL reconciles extracted and nested values before classifying and trimming raw',()=>{
+  const query = buildSplunkSearch('api','ace','tx');
+  for (const [field,alias] of Object.entries({ace_transaction_id:'commonData.transactionId',
+    global_transaction_id:'commonData.globalTransactionId',common_transaction_id:'commonData.commonTransactionId',
+    log_level:'commonData.logLevel',error_code:'errorCode',error_message:'errorMessage'})) {
+    const line = query.split('\n').find(s=>s.startsWith('| eval '+field+' = '))!;
+    assert.ok(line.includes('coalesce(mvdedup(mvappend('+field+', '));
+    assert.ok(line.includes(alias) && line.includes(')), '+field+', '));
+    assert.ok(query.indexOf(line)<query.indexOf('eval is_error'));
+  }
+  assert.match(query,/mvfind\(is_error, "\^1\$"\)/);
+  assert.ok(query.indexOf('eval is_error')<query.indexOf('eval _raw = if(is_error=1, _raw, null())'));
+  assert.ok(!query.includes('| where is_error'));
+});

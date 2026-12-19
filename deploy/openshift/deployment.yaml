@@ -24,7 +24,7 @@ spec:
       containers:
         - name: support-bot
           # Replace with an approved registry/repository:tag or immutable digest.
-          image: support-bot:wp2
+          image: support-bot:wp7
           imagePullPolicy: IfNotPresent
           ports:
             - name: http

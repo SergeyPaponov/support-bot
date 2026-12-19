@@ -1,4 +1,4 @@
-// Run after building: node scripts/container-smoke.mjs support-bot:wp2 [non-root-uid]
+// Run after building: node scripts/container-smoke.mjs support-bot:wp7 [non-root-uid]
 // All credentials and upstream responses in this harness are synthetic.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-const image = process.argv[2] ?? 'support-bot:wp2';
+const image = process.argv[2] ?? 'support-bot:wp7';
 const uid = process.argv[3] ?? '1000770001';
 assert.match(uid, /^[1-9][0-9]{0,9}$/);
 assert.ok(Number(uid) <= 4294967294, 'smoke UID must be a valid non-root UID');
@@ -31,7 +31,9 @@ function docker(args, input) {
   return result.stdout.trim();
 }
 const env = {
-  HOST: '0.0.0.0', PORT: '3000', SERVER_API_KEY: 'wp2-synthetic-server-key-at-least-24',
+  HOST: '0.0.0.0', PORT: '3000', SERVER_API_KEY: 'wp7-synthetic-server-key-at-least-24',
+  SPLUNK_HOSTNAME:'http://127.0.0.1:3999', SPLUNK_TOKEN:'synthetic-splunk-token',
+  SPLUNK_INDEX_APIC:'api', SPLUNK_INDEX_ACE:'ace',
   APIC_PLATFORM_URL: 'http://127.0.0.1:3999', APIC_ANALYTICS_SERVICE: 'analytics', APIC_ORG: 'org', APIC_CATALOG: 'catalog',
   APIC_SPEC_URL_TEMPLATE: 'http://127.0.0.1:3999/api/orgs/{org}/drafts/draft-apis/{draft-api-name}/{draft-api-version}/document',
   APIC_TOKEN_URL: 'https://127.0.0.1:4000/api/token', APIC_TOKEN_USERNAME: 'wp-synthetic-user',
@@ -39,12 +41,12 @@ const env = {
   APIC_TOKEN_CLIENT_ID: 'wp-synthetic-client', APIC_TOKEN_CLIENT_SECRET: 'wp-synthetic-client-secret',
   NODE_EXTRA_CA_CERTS: '/etc/support-bot/mock-auth/cert.pem',
   LLM_URL: 'http://127.0.0.1:3999/{org}/{catalog}/{connector_id}',
-  LLM_ORG: 'connector-org', LLM_CATALOG: 'connector-catalog', LLM_CONNECTOR_ID: 'synthetic-connector', LLM_API_KEY: 'wp2-synthetic-llm-token',
+  LLM_ORG: 'connector-org', LLM_CATALOG: 'connector-catalog', LLM_CONNECTOR_ID: 'synthetic-connector', LLM_API_KEY: 'wp7-synthetic-llm-token',
   NO_PROXY: '127.0.0.1,localhost,::1',
   LOG_DESTINATION: 'both', LOG_DIR: '/var/log/support-bot',
 };
 function run(mountedPolicy) {
-  const name = 'support-bot-wp2-' + randomUUID().slice(0, 8);
+  const name = 'support-bot-wp7-' + randomUUID().slice(0, 8);
   const args = ['run', '-d', '--name', name, '--user', uid + ':0', '--read-only', '--cap-drop', 'ALL',
     '--security-opt', 'no-new-privileges', '--memory', '1g', '--cpus', '1',
     '--tmpfs', '/var/log/support-bot:rw,nosuid,noexec,size=33554432,mode=1777',
@@ -62,6 +64,7 @@ import { createServer } from 'node:http';
 import { createServer as createTlsServer } from 'node:https';
 import { once } from 'node:events';
 import { accessSync, constants, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { buildDiagnosticContext } from './dist/src/sanitization/context-builder.js';
 import { loadPolicy } from './dist/src/sanitization/policy.js';
 
 assert.equal(process.getuid(), ${uid});
@@ -76,15 +79,13 @@ const policy = loadPolicy(process.env.DATA_POLICY_FILE);
 const external = !!process.env.DATA_POLICY_FILE;
 assert.equal(policy.freeText, external ? 'exclude' : 'classify');
 
-const input = {transaction_id:'tx-wp2'};
+const input = {transaction_id:'tx-wp7'};
 const raw = 'AB-12#C';
-const fence = String.fromCharCode(96).repeat(3);
-const markdown = ['### Analysis','The request violates the local pattern constraint (apic:1).',
-  '### Corrected request',fence+'bash','curl --request POST "<API_BASE_URL><API_PATH>" --data \'{"accountNumber":"<REQUIRED_VALUE>"}\'',fence,
-  'Required values must be verified against the specification; this is a template.',
-  '### Expected response (illustrative)',fence+'http','HTTP/1.1 200 OK',fence,''].join('\n');
-const schema = {openapi:'3.0.3',info:{version:'1.0.0','x-ibm-name':'api-wp2'},paths:{'/payments':{post:{requestBody:{content:{'application/json':{schema:{type:'object',properties:{accountNumber:{type:'string',pattern:'^[A-Z]{2}-[0-9]{2}[A-Z]$'}}}}}}}}}};
-let completions = 0, authCalls = 0, documentCalls = 0;
+const sample = {global_transaction_id:input.transaction_id,transaction_id:'api-local',api_ref:'api-wp7:1.0.0',
+  org_name:'org',catalog_name:'catalog',status_code:400,method:'POST',operation_path:'/payments',
+  request_content_type:'application/json',request_body:{accountNumber:raw},message:'pattern validation error'};
+const schema = {openapi:'3.0.3',info:{version:'1.0.0','x-ibm-name':'api-wp7'},paths:{'/payments':{post:{requestBody:{content:{'application/json':{schema:{type:'object',properties:{accountNumber:{type:'string',maxLength:3,pattern:'^[A-Z]{2}-[0-9]{2}[A-Z]$'}}}}}}}}}};
+let searches = 0, analytics = 0, completions = 0, authCalls = 0, documentCalls = 0;
 const dynamicToken = 'wp-synthetic-dynamic-access-token';
 const authentication = createTlsServer({ key: readFileSync('/etc/support-bot/mock-auth/key.pem'),
   cert: readFileSync('/etc/support-bot/mock-auth/cert.pem') }, async (req,res) => {
@@ -107,33 +108,28 @@ const upstream = createServer(async (req, res) => {
     for await (const chunk of req) text += chunk;
     res.setHeader('Content-Type','application/json');
     if(req.url.startsWith('/analytics/')||req.url.startsWith('/api/orgs/')) assert.equal(req.headers.authorization,'Bearer '+dynamicToken);
-    if (req.url.startsWith('/analytics/')) return res.end(JSON.stringify({total:1,events:[{id:'event-1',global_transaction_id:input.transaction_id,datetime:new URL(req.url,'http://localhost').searchParams.get('end'),api_ref:'api-wp2:1.0.0',org_name:'org',catalog_name:'catalog',status:400,method:'POST',operation_path:'/payments',request_content_type:'application/json',request_body:{accountNumber:raw},message:'pattern validation error'}]}));
+    if (req.url==='/services/search/jobs') {
+      assert.equal(req.method,'POST');
+      assert.equal(req.headers.authorization,'Bearer '+process.env.SPLUNK_TOKEN);
+      const form = new URLSearchParams(text);
+      assert.equal(Number(form.get('latest_time'))-Number(form.get('earliest_time')),14*86400);
+      assert.ok(form.get('search').startsWith('search (index=api OR index=ace) "tx-wp7"'));
+      assert.ok(form.get('search').includes('eval _raw = if(is_error=1, _raw, null())'));
+      searches++;
+      return res.end(JSON.stringify({results:[{index:'api',global_transaction_id:input.transaction_id,
+        transaction_id:'api-local',status_code:400,is_error:1,wp2_count:1}]}));
+    }
+    if (req.url.startsWith('/analytics/')) {
+      assert.equal(searches,1); analytics++;
+      return res.end(JSON.stringify({total:1,events:[{...sample,datetime:new URL(req.url,'http://localhost').searchParams.get('end')}]}));
+    }
     if (req.url.startsWith('/api/orgs/')) {
-      assert.equal(req.url, '/api/orgs/org/drafts/draft-apis/api-wp2/1.0.0/document');
+      assert.equal(req.url, '/api/orgs/org/drafts/draft-apis/api-wp7/1.0.0/document');
       documentCalls++;
       return res.end(JSON.stringify(schema));
     }
-    assert.equal(req.url, '/connector-org/connector-catalog/synthetic-connector');
-    assert.equal(req.method, 'POST');
-    assert.equal(req.headers.authorization, 'Bearer '+process.env.LLM_API_KEY);
-    assert.equal(req.headers['content-type'], 'application/json');
-    const body = JSON.parse(text);
-    assert.ok(body.text.includes('Return Markdown text'));
-    assert.ok(body.text.includes('400-499'));
-    assert.deepEqual(Object.keys(body).sort(),['files','text']);
-    assert.equal(body.files.length,2);
-    for(const file of body.files)assert.equal(file.mimeType,'text/plain');
-    const context = {...JSON.parse(Buffer.from(body.files[0].data,'base64').toString('utf8')),
-      spec:JSON.parse(Buffer.from(body.files[1].data,'base64').toString('utf8'))};
-    const decoded = JSON.stringify(context);
-    assert.equal(decoded.includes(raw),false);
-    for(const secret of [dynamicToken,process.env.APIC_TOKEN_PASSWORD,process.env.APIC_TOKEN_CLIENT_SECRET,process.env.LLM_API_KEY]) assert.equal(decoded.includes(secret),false);
-    const finding = context.validationFindings.find(f=>f.constraint==='pattern');
-    assert.equal(finding.result,'fail');
-    assert.equal(finding.logId,'apic:1');
-    assert.equal(finding.observed.shape,external?'UU-DD#U':undefined);
     completions++;
-    return res.end(JSON.stringify({success:true,message:'Ok Success',request:{connectorId:'synthetic-connector',connectorName:'mock'},response:markdown}));
+    assert.fail('Unexpected connector or other outbound traffic');
   } catch (error) { res.statusCode=500;res.end(JSON.stringify({error:'mock assertion failed'}));console.error(error); }
 });
 upstream.listen(3999,'127.0.0.1'); await once(upstream,'listening');
@@ -151,9 +147,28 @@ try {
   assert.equal(response.status,200);
   const result=await response.json();
   assert.equal(result.transactionId,input.transaction_id);
-  assert.equal(result.analysis,markdown);
+  assert.match(result.analysis,/HTTP 400/);
+  assert.match(result.analysis,/Failed maxLength/);
+  assert.ok(result.warnings.includes('LLM_RELEASE_PENDING'));
+  assert.deepEqual(result.sources,{splunk:1,apiConnect:1,specification:'API Connect'});
+  assert.equal(searches,1); assert.equal(analytics,1);
   assert.equal('diagnosis' in result,false);
-  assert.equal(completions,1);
+  assert.equal(completions,0);
+  // Retain the legacy mounted-policy checks entirely offline.
+  const secrets = [dynamicToken,process.env.SPLUNK_TOKEN,process.env.APIC_TOKEN_PASSWORD,process.env.APIC_TOKEN_CLIENT_SECRET,process.env.LLM_API_KEY];
+  const built = await buildDiagnosticContext({transactionId:input.transaction_id,apiId:sample.api_ref},
+    [{id:'apic:1',source:'api-connect',data:sample}],schema,policy,secrets);
+  try {
+    const decoded = JSON.stringify(built.context);
+    for(const secret of [raw,...secrets]) {
+      assert.equal(decoded.includes(secret),false);
+      assert.equal(JSON.stringify(result).includes(secret),false);
+    }
+    const finding = built.context.validationFindings.find(f=>f.constraint==='pattern');
+    assert.equal(finding.result,'fail');
+    assert.equal(finding.logId,'apic:1');
+    assert.equal(finding.observed.shape,external?'UU-DD#U':undefined);
+  } finally { built.dispose(); }
   assert.equal(documentCalls,1,'one exact draft document request without catalog discovery');
   assert.equal(authCalls,1,'Analytics and Management must reuse one cached token');
   assert.equal(JSON.stringify(result).includes(raw),false);
@@ -169,7 +184,7 @@ try {
     const size = statSync(path).size; total += size; assert.ok(size <= 5242880);
     const text = readFileSync(path,'utf8');
     for (const line of text.trim().split('\n')) JSON.parse(line);
-    for (const secret of [raw,dynamicToken,'private-auth-body-must-not-be-logged','private-refresh-never-used',
+    for (const secret of [raw,process.env.SPLUNK_TOKEN,dynamicToken,'private-auth-body-must-not-be-logged','private-refresh-never-used',
       process.env.APIC_TOKEN_PASSWORD,process.env.APIC_TOKEN_CLIENT_SECRET,process.env.LLM_API_KEY,process.env.SERVER_API_KEY]) assert.equal(text.includes(secret),false);
   }
   assert.ok(total <= 26214400);
@@ -195,7 +210,7 @@ try {
       policyFile = join(temp, 'policy.json'); writeFileSync(policyFile, JSON.stringify(policy)); chmodSync(policyFile, 0o444);
     }
     const name = run(policyFile);
-    console.log(docker(['exec', '-i', name, 'node', '--input-type=module'], fixture));
+    console.log(docker(['exec', '-i', name, 'node', '-'], fixture));
     docker(['stop', '--time', '15', name]);
     assert.equal(JSON.parse(docker(['inspect', name]))[0].State.ExitCode, 0, 'SIGTERM shutdown must exit cleanly');
     console.log('SIGTERM shutdown: PASS');

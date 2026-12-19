@@ -1,3 +1,4 @@
+import { LlmRelease } from './release.js';
 import { z } from 'zod';
 import { configuredSecrets, type Config } from '../config.js';
 import { ServiceError } from '../contracts.js';
@@ -137,6 +138,7 @@ export function createPrivateAnalysis(options:Options,fetcher:Fetch) {
     const {body,guard,refs}=pending;
     let tooLarge=false;
     try {
+      LlmRelease.requireApproval(fetcher,url);
       const text=await requestText(fetcher,'LLM connector',url,{method:'POST',body,
         headers:{authorization:'Bearer '+server.LLM_API_KEY,'content-type':'application/json'}},timeout,{
         logResponseBody:false,maxResponseBytes:6*maximum+65536,oversizedCode:'LLM_RESPONSE_TOO_LARGE',
@@ -158,7 +160,10 @@ export function createPrivateAnalysis(options:Options,fetcher:Fetch) {
       } else output=protectAnalysis(parsed,refs,guard);
       if (Buffer.byteLength(output)>maximum) { tooLarge=true; throw failure(); }
       return output;
-    } catch { throw failure(tooLarge?'LLM_RESPONSE_TOO_LARGE':'LLM_FAILED'); }
+    } catch (error) {
+      if (error instanceof ServiceError && error.code==='LLM_RELEASE_PENDING') throw error;
+      throw failure(tooLarge?'LLM_RESPONSE_TOO_LARGE':'LLM_FAILED');
+    }
     finally { guard.clear(); refs.clear(); }
   }
   function discard(handle:InternalAnalysisResult|ApprovedRequest) {

@@ -1,3 +1,4 @@
+import './synthetic-connector.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createPrivateAnalysis, type ApprovedRequest } from '../src/llm/private-analysis.js';

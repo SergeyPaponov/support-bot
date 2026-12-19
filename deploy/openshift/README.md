@@ -1,6 +1,6 @@
-# WP2: OpenShift deployment
+# WP7 — OpenShift deployment
 
-Манифесты и Containerfile подготовлены на основе WP1 (`dff23c3`). В текущей ветке MCP server и transport удалены, Analytics поиск использует transaction-only contract и draft API document endpoint. LLM connector принимает два base64-файла и возвращает Markdown; sanitization и авторизация сохранены. Изменение публичного поля `diagnosis` на `analysis` описано ниже. Команды ниже предназначены для ручного выполнения оператором; никакого автоматического deploy/merge нет.
+REST использует Splunk-first. Применение манифестов и разрешение на production требуют отдельного согласования.
 
 ## Сборка production-образа
 
@@ -11,8 +11,8 @@ npm ci
 npm run typecheck
 npm run build
 npm test
-docker build -f Containerfile -t support-bot:wp2 .
-node scripts/container-smoke.mjs support-bot:wp2
+docker build -f Containerfile -t support-bot:wp7 .
+node scripts/container-smoke.mjs support-bot:wp7
 ```
 
 Containerfile использует Node.js 24, отдельные build и production-dependencies stages. Оба `npm ci` используют существующий lockfile; runtime получает только production dependencies, `dist/src`, `package.json` и встроенную `config/sanitization-policy.json`. Исходники, тесты, dev dependencies, `.git`, `.env`, registry credentials и deployment Secret examples не копируются в runtime. `.dockerignore` задаёт allowlist build context.
@@ -29,7 +29,7 @@ Image USER — `1001:0`. Deployment не фиксирует UID/GID/fsGroup, ч�
 
 WP3.1: для file logging Deployment монтирует отдельный writable `emptyDir` (32 MiB) в `/var/log/support-bot`, `LOG_DIR` задан в ConfigMap. Arbitrary UID получает доступ через volume permissions назначенного SCC; elevated privileges или фиксированный UID не нужны. Smoke harness использует отдельный tmpfs в том же пути. При ручном `docker run --read-only` добавьте `--tmpfs /var/log/support-bot:rw,nosuid,noexec,size=33554432,mode=1777 -e LOG_DIR=/var/log/support-bot` либо явно выберите `LOG_DESTINATION=stdout`. Application directory остаётся read-only.
 
-Smoke UID по умолчанию — `1000770001`. В runtime с ограниченным UID mapping можно явно передать поддерживаемый non-root UID третьим аргументом: `node scripts/container-smoke.mjs support-bot:wp31-review 10000`. Это проверяет другой UID относительно image USER `1001`, но не заменяет admission/назначение UID реальным OpenShift SCC. Точные результаты и ограничения текущей среды — в отчёте WP3.1.
+Smoke UID по умолчанию — `1000770001`. В runtime с ограниченным UID mapping можно явно передать поддерживаемый non-root UID третьим аргументом: `node scripts/container-smoke.mjs support-bot:wp7 10000`. Это проверяет другой UID относительно image USER `1001`, но не заменяет admission/назначение UID реальным OpenShift SCC. Точные результаты и ограничения текущей среды — в отчёте WP3.1.
 
 Для воспроизводимого релиза используйте одобренный base digest через `--build-arg NODE_IMAGE=node:24-bookworm-slim@sha256:...`, затем immutable tag/digest готового образа. По умолчанию base tag обновляемый. Этот образ на Debian slim; он совместим с проверенными ограничениями runtime, но не заявляется как Red Hat certified/UBI image. Подмена base на другой дистрибутив требует повторной проверки.
 
@@ -40,7 +40,7 @@ Docker поддерживает стандартные proxy build arguments; т
 ```sh
 docker build -f Containerfile \
   --secret id=proxy_ca,src=/secure/pki/company-ca.pem \
-  -t support-bot:wp2 .
+  -t support-bot:wp7 .
 ```
 
 CA монтируется только на время dependency installation и расширяет Node/npm trust. Он не копируется в слои. Не отключайте TLS verification. Не передавайте application credentials через build args или Containerfile ENV.
@@ -49,11 +49,15 @@ CA монтируется только на время dependency installation �
 
 ```sh
 BUILDX_CONFIG=/tmp/support-bot-buildx docker build -f Containerfile \
-  --secret id=proxy_ca,src="$CODEX_PROXY_CERT" -t support-bot:wp2 .
+  --secret id=proxy_ca,src="$CODEX_PROXY_CERT" -t support-bot:wp7 .
 npm ci --cache /tmp/support-bot-wp2-npm --no-audit --no-fund
 ```
 
-В этой ветке логи извлекаются только через API Connect Analytics. `SPLUNK_*` не нужны; удалите устаревшие поля из локальных overlays/Secrets при следующем согласованном обновлении. Обязательные credentials: `SERVER_API_KEY`, `LLM_API_KEY` и пять APIC auth fields из `secret.example.yaml`. Статический `APIC_TOKEN` удалён, fallback отсутствует. Поле ответа `sources.splunk` сохраняется со значением `0`.
+## Обязательные настройки Splunk
+
+В ConfigMap замените примеры `SPLUNK_HOSTNAME` (HTTPS origin без пути), `SPLUNK_INDEX_APIC` и `SPLUNK_INDEX_ACE` (два разных индекса). В Secret добавьте `SPLUNK_TOKEN` для поиска в этих индексах. Проверьте доступ к `POST /services/search/jobs` и доверенную цепочку сертификатов. Базовое окно REST всегда 14 суток. Проверка настроек анализа выполняется при вызове маршрута. Пустой токен или совпадающие индексы приводят к SPLUNK_CONFIG. Пробы не подтверждают наличие прав в Splunk.
+
+Smoke использует только loopback. Он проверяет порядок обращения к Splunk, Analytics и Management, локальную валидацию и отсутствие запросов к LLM. Формат SPL проверяется без выполнения запроса на реальном сервере. Проверки обеих политик, маскирования, probes и SIGTERM сохранены.
 
 ## Dynamic APIC authentication и migration
 
@@ -61,31 +65,19 @@ npm ci --cache /tmp/support-bot-wp2-npm --no-audit --no-fund
 
 Runtime получает первый token лениво по HTTPS, делит один manager между Analytics и Management, хранит cache только в памяти и дедуплицирует параллельные auth requests. TTL берётся из `expires_in` (fallback только при отсутствии поля), отсчитывается от начала запроса по monotonic clock. Буфер для коротких TTL ограничен половиной срока. Нет refresh timers или `refresh_token` grant. Каждая replica имеет свой cache/single-flight: rollout может создать по одному auth request на pod при первой нагрузке. После restart cached token исчезает; `emptyDir` и stdout не используются для хранения tokens.
 
-Разрешите egress/DNS/TLS к token endpoint дополнительно к Analytics, Management и LLM; предоставьте доверенный CA через существующий `corporate-ca.patch.yaml` при необходимости. TLS verification и proxy configuration сохраняются; HTTP token endpoints, URL credentials/query и redirects запрещены. APIC user/client должны поддерживать password grant и иметь требуемые `api-analytics:view` / `product:view` в настроенном scope. Readiness проверяет локальную конфигурацию, не действительность APIC credentials: неправильный пароль обнаружится на первом анализе как HTTP 502 `APIC_AUTHENTICATION_FAILED`.
+Разрешите egress/DNS/TLS к Splunk, token endpoint, Analytics и Management; предоставьте доверенный CA через существующий `corporate-ca.patch.yaml` при необходимости. TLS verification и proxy configuration сохраняются; HTTP token endpoints, URL credentials/query и redirects запрещены. APIC user/client должны поддерживать password grant и иметь требуемые `api-analytics:view` / `product:view` в настроенном scope. Readiness проверяет локальную конфигурацию, не действительность APIC credentials: неправильный пароль обнаружится на первом анализе как HTTP 502 `APIC_AUTHENTICATION_FAILED`.
 
 Resource HTTP 401 допускает один условный refresh/retry; 403/404/5xx не запускают обновление. Auth bodies никогда не логируются, даже при TRACE. Все исходящие попытки сохраняют `UPSTREAM_TIMEOUT_MS`; дополнительные auth/retry requests увеличивают суммарный latency и могут превысить существующий best-effort shutdown budget. Подробности, результаты и ограничения: [APIC authentication report](../../docs/APIC-dynamic-authentication.md).
 
 ## Transaction-ID-only HTTP workflow
 
-`POST /api/analyze` принимает только `{"transaction_id":"abc-123-xyz"}`. Время и API ID клиент не задаёт: сервер рассчитывает единое UTC окно последних 14 суток, читает все подходящие Analytics events и определяет API по `api_ref` (`name:version`), либо по паре `api_name` + `api_version`. Успешный ответ содержит Markdown в `analysis`; остальные metadata fields сохранены. `APIC_TRANSACTION_FIELD` остаётся серверной настройкой: `global_transaction_id` по умолчанию, `transaction_id` для gateway-local ID.
+Маршрут `POST /api/analyze` принимает только `{"transaction_id":"abc-123-xyz"}`. Сначала выполняется ограниченный поиск в Splunk. Analytics дополняет отсутствующие сведения API и диагностические данные. Только два успешных пустых поиска дают 404. Неполная цепочка отражается в warnings либо в CHAIN_INCOMPLETE при отсутствии подтверждённых событий.
 
-Укажите реальные `APIC_ORG`/`APIC_CATALOG` (имя либо ID той же области, которую возвращает Analytics). В существующей runtime-конфигурации замените `APIC_SPEC_URL_TEMPLATE` на `https://platform.example/api/orgs/{org}/drafts/draft-apis/{draft-api-name}/{draft-api-version}/document` с вашим hostname. `{org}` обязательно берётся из `org_name` транзакции, имя и версия — из `api_ref.split(':')`. Настроенный scope сверяется с transaction metadata; организация из конфигурации не подставляется вместо отсутствующего `org_name`. Несовпадение или конфликт metadata приводит к структурированной ошибке.
+`APIC_TRANSACTION_FIELD=global_transaction_id` задаёт поиск по глобальному идентификатору. При `transaction_id` требуется точное совпадение локального поля APIC. Связь с глобальным ID устанавливается по однозначному наблюдению на том же событии. Значения `APIC_ORG` и `APIC_CATALOG` должны соответствовать области Analytics. Management получает документ по плану анализа и только после проверки компонентов адреса. Для draft нужны org_name, имя и точная версия API.
 
-При отсутствующем/невалидном `api_ref` проверяются `api_name` и `api_version` из транзакции; оба обязательны. Нет точного имени, версии или `org_name` — HTTP 422 `API_IDENTITY_UNRESOLVED`. Draft-режим делает один document request без catalog list и не использует `APIC_API_LIST_URL_TEMPLATE`. APIC user/client должен иметь доступ к чтению draft API documents; проверьте роль для вашей установки. Ошибки запроса по валидному `api_ref` не приводят к fallback; upstream 404 остаётся HTTP 502. Проверяется совпадение `info.version` полученной спецификации. Draft может отличаться от опубликованного gateway API той же версии.
+## Ограничение LLM
 
-Для совместимости явно заданные legacy templates с `{apiId}` сохраняют прежний catalog/custom routing и name-list fallback. Новый template уже указан в `configmap.yaml` и `.env.example`; существующие ConfigMaps и `.env` автоматически не изменяются.
-
-Успешный пустой Analytics search даёт `404 TRANSACTION_NOT_FOUND`; ошибки связи/auth/schema источников — upstream errors. Сохраняются 200-event/20-page Analytics limits, timeout и concurrency. Более длинное окно не гарантирует, что любой поиск уложится в 90-секундный shutdown budget; лимит остаётся best effort. Для интеграционной проверки используйте известную транзакцию в последние 14 суток, не передавайте timestamps/API ID в body. Raw transaction ID и untrusted error messages в логах отсутствуют; используйте серверный `X-Request-Id` и process-local `transactionRef`.
-
-## LLM connector
-
-В ConfigMap задайте `LLM_URL=https://requesttoapihost/{org}/{catalog}/{connector_id}`, `LLM_ORG`, `LLM_CATALOG`, `LLM_CONNECTOR_ID`; Bearer token остаётся в существующем Secret `LLM_API_KEY`. Эти selectors независимы от `APIC_ORG`/`APIC_CATALOG` и transaction metadata. Для полного URL без placeholders дополнительные selectors необязательны. Используйте HTTPS с доверенным CA; redirects запрещены.
-
-Новый wire contract — `POST {text, files:[{mimeType:"text/plain",data:"<base64>"},{mimeType:"text/plain",data:"<base64>"}]}`. Первый файл — sanitized logs + validation findings + sanitization metadata, второй — безопасная проекция спецификации. Policy применяется до base64, исходящие тела не логируются. Ответ должен содержать `success: true` и непустую строку Markdown в `response`. `success: false` при HTTP 200 — ошибка, не успешный анализ.
-
-Публичный `/api/analyze` теперь возвращает `analysis` (Markdown string) вместо `diagnosis`; обновите клиентов. Metadata `transactionId`, `apiId`, `sources`, `warnings` и transaction-only input сохранены. Для application errors 4xx prompt запрашивает объяснение, пример исправленного curl-запроса и ожидаемого ответа, с placeholders и оговорками при недостаточной спецификации. Полный Markdown проходит защиту исходных значений/credentials и byte limit, включая code blocks. Свободный текст больше не имеет JSON diagnosis/evidence-pointer validation; ссылки и корректность curl модельные, сервер curl не выполняет. Из-за sanitization часть данных/путей может быть скрыта, поэтому пример может оставаться шаблоном.
-
-Обновите старый Chat Completions URL в существующем ConfigMap. `LLM_MODEL`, `temperature`, `response_format` и `max_tokens` больше не передаются: generation settings, включая прежний лимит 2500 tokens, настройте на коннекторе. Runtime сохраняет 160 KB context budget до base64, `LLM_MAX_RESPONSE_BYTES` (2 MiB UTF-8) и прежний upstream timeout. Base64 увеличивает размер request примерно на треть; проверьте body limit вашего gateway/connector. Контракт и примеры: [README](../../README.md#llm-connector-configuration-and-payload).
+Схема конфигурации пока требует `LLM_URL` и `LLM_API_KEY`. Не выделяйте рабочий доступ или egress к LLM. Все пути отправки закрыты до отдельного согласования WP6. Переменной окружения для снятия запрета нет. Ответ REST содержит локально сформированный Markdown и предупреждение LLM_RELEASE_PENDING.
 
 ## Манифесты и ресурсы
 
@@ -113,9 +105,9 @@ Resource HTTP 401 допускает один условный refresh/retry; 40
 Предварительно: авторизованный `oc`, доступный namespace и опубликованный в разрешённом registry образ. Сборка и smoke test сами образ в registry не отправляют.
 
 ```sh
-export SUPPORT_BOT_IMAGE=registry.example.com/team/support-bot:wp2
+export SUPPORT_BOT_IMAGE=registry.example.com/team/support-bot:wp7
 export SUPPORT_BOT_NAMESPACE=banking-poc
-docker tag support-bot:wp2 "$SUPPORT_BOT_IMAGE"
+docker tag support-bot:wp7 "$SUPPORT_BOT_IMAGE"
 docker push "$SUPPORT_BOT_IMAGE"
 oc project "$SUPPORT_BOT_NAMESPACE"
 ```
@@ -141,7 +133,7 @@ oc rollout status deployment/support-bot --timeout=120s
 oc kustomize deploy/openshift
 ```
 
-Base сам по себе содержит placeholder image `support-bot:wp2`. Перед `oc apply -k` задайте разрешённый registry image в overlay. Secret не создаётся Kustomize base автоматически. Server-side admission можно проверить вручную через `oc apply --dry-run=server -f <rendered-file>`; это не выполнялось в данной среде.
+Base сам по себе содержит placeholder image `support-bot:wp7`. Перед `oc apply -k` задайте разрешённый registry image в overlay. Secret не создаётся Kustomize base автоматически. Server-side admission можно проверить вручную через `oc apply --dry-run=server -f <rendered-file>`; это не выполнялось в данной среде.
 
 ## External sanitization policy
 

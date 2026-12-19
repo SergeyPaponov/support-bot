@@ -7,7 +7,7 @@ import { normalizeField, values } from './fields.js';
 import type { TransactionEvent } from './event.js';
 
 // Local analysis only. Never copy a global ID onto a row reached through a bridge.
-export function correlate(events: TransactionEvent[], store: EvidenceStore, requested: string, limits: Policy['limits']) {
+export function correlate(events: TransactionEvent[], store: EvidenceStore, requested: string, limits: Policy['limits'], local = false) {
   const budget = new Budget({version:1, defaultAction:'exclude', rules:[], freeText:'exclude', limits});
   const links = events.map(e => {
     const row = store.original(e.id)!;
@@ -36,9 +36,22 @@ export function correlate(events: TransactionEvent[], store: EvidenceStore, requ
     const ambiguous = invalid || Array.isArray(c) || Array.isArray(e.aceTransactionId) ||
       e.source==='UNKNOWN' || keys.some(k=>!transactionAnalysisInput.shape.transaction_id.safeParse(k.slice(k.indexOf(':')+1)).success);
     e.globalTransactionId = g;
-    e.correlationStatus = g === requested ? 'CONFIRMED' : g ? 'CONFLICT' : 'UNVERIFIED';
     return {e,keys,ambiguous};
   });
+
+  // Local lookup requires an APIC anchor. A literal match in the global domain
+  // never anchors a local search. Only an observed unique global ID can expand it.
+  const anchors = events.filter(e=>e.source==='APIC' && e.api?.transaction_id===requested);
+  const globals = new Set(anchors.flatMap(e=>values(e.globalTransactionId)));
+  const globalId = local ? (globals.size===1 ? [...globals][0] : undefined) : requested;
+  const conflict = local && (globals.size>1 || events.some(e=>Array.isArray(e.api?.transaction_id) &&
+    e.api.transaction_id.includes(requested)));
+  for (const e of events) {
+    const g = e.globalTransactionId;
+    if (conflict) e.correlationStatus='CONFLICT';
+    else if (local && anchors.includes(e)) e.correlationStatus='CONFIRMED';
+    else e.correlationStatus = !g ? 'UNVERIFIED' : g===globalId ? 'CONFIRMED' : 'CONFLICT';
+  }
   // Propagate conflicting ownership first, including through common -> ACE bridges.
   const blocked = new Set<string>(), owned = new Set<string>();
   for (const {e,keys,ambiguous} of links)
@@ -56,5 +69,8 @@ export function correlate(events: TransactionEvent[], store: EvidenceStore, requ
   }
   for (const {e,keys} of links)
     if (e.correlationStatus==='UNVERIFIED' && keys.some(k=>owned.has(k))) e.correlationStatus='CONFIRMED';
-  return Array.from(owned,k=>k.slice(k.indexOf(':')+1));
+  const ids = Array.from(owned,k=>k.slice(k.indexOf(':')+1));
+  if (!conflict && local && globalId && transactionAnalysisInput.shape.transaction_id.safeParse(globalId).success)
+    ids.unshift(globalId);
+  return ids;
 }

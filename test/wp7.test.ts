@@ -26,9 +26,9 @@ const spec = {openapi:'3.0.1',info:{'x-ibm-name':'demo',version:'v1'},
   paths:{'/submit':{post:{requestBody:{content:{'application/json':{schema:{type:'object',
     properties:{accountId:{type:'string',maxLength:3}}}}}}}}}};
 function fixture(rows: unknown[], options: {status?:number; timeout?:boolean; analytics?:unknown[];
-  analyticsStatus?:number; managementStatus?:number; rules?:unknown; extra?:Record<string,unknown[]>}={}) {
+  local?:boolean; listId?:string; analyticsStatus?:number; managementStatus?:number; rules?:unknown; extra?:Record<string,unknown[]>}={}) {
   const calls:string[] = [], forms:URLSearchParams[] = [];
-  const analyzer = new Analyzer(config,mockApicAuthentication(async(url,init)=>{
+  const analyzer = new Analyzer(options.local ? {...config,APIC_TRANSACTION_FIELD:"transaction_id"} : config,mockApicAuthentication(async(url,init)=>{
     const host = new URL(String(url)).hostname;
     calls.push(host);
     if (host==='splunk.example') {
@@ -41,6 +41,8 @@ function fixture(rows: unknown[], options: {status?:number; timeout?:boolean; an
     }
     if (host==='analytics.example') return Response.json({total:options.analytics?.length ?? 0,events:options.analytics ?? []},
       {status:options.analyticsStatus ?? 200});
+    if (host==='management.example' && options.listId && !String(url).endsWith('/document'))
+      return Response.json({total_results:1,results:[{name:'demo',version:'v1',id:options.listId}]});
     if (host==='management.example') return Response.json(spec,{status:options.managementStatus ?? 200});
     throw new Error('Unexpected outbound request');
   }),()=>now,{diagnosticRules:options.rules});
@@ -157,4 +159,71 @@ test('WP7 typed payments API version remains usable unless independently protect
     status_code:500,api_ref:'payments:1.0'};
   assert.equal((await fixture([],{analytics:[event]}).run()).apiId,'payments:1.0');
   await assert.rejects(fixture([],{analytics:[{...event,password:'1.0'}]}).run(),{code:'INTERNAL_ANALYSIS_BLOCKED'});
+});
+
+test('WP7 identity cannot be released from partial, malformed or opaque evidence',async()=>{
+  for (const raw of ['opaque','{"unfinished":','{"request_body":"opaque"}','{"request_body":"{broken"}',
+    '{"nested":{"password":["demo"]}}','{"request_http_headers":[{"Authorization":"Bearer demo"}]}']) {
+    const f = fixture([{...api,status_code:400,_raw:raw}]);
+    await assert.rejects(f.run(),{code:'INTERNAL_ANALYSIS_BLOCKED'});
+    assert.ok(!f.calls.includes('management.example'));
+  }
+});
+test('WP7 every Management selector and resolved ID is screened before use',async()=>{
+  for (const value of ['dev','internal','demo','v1','orgalias','catalogalias']) {
+    const f = fixture([{...api,status_code:400,org_name:'dev',org_id:'orgalias',catalog_name:'internal',
+      catalog_id:'catalogalias',_raw:JSON.stringify({password:value})}]);
+    await assert.rejects(f.run(),{code:'INTERNAL_ANALYSIS_BLOCKED'});
+    assert.deepEqual(f.calls,['splunk.example']);
+  }
+  const f = fixture([{...api,api_ref:undefined,api_name:'demo',api_version:'v1',status_code:400}],
+    {listId:'PRIVATE'});
+  await assert.rejects(f.run(),{code:'INTERNAL_ANALYSIS_BLOCKED'});
+  assert.deepEqual(f.calls,['splunk.example','management.example']);
+});
+test('WP7 enrichment considers all confirmed steps and avoids complete chains',async()=>{
+  const success = {...api,status_code:200,_raw:undefined,is_error:0};
+  const ace = {index:'ace',global_transaction_id:request.transaction_id,step:'Response',status_code:500};
+  for (const rows of [[{...success,api_ref:undefined}],[success,ace],[ace]]) {
+    const f = fixture(rows);
+    const r = await f.run();
+    assert.equal(r.apiId,'UNKNOWN');
+    if (rows.some(row=>row===ace)) assert.match(r.analysis,/HTTP 500/);
+    assert.deepEqual(f.calls,['splunk.example','analytics.example']);
+  }
+  const f = fixture([success,{...ace,_raw:'{"errorCode":"DEMO_ERR"}'}]);
+  assert.match((await f.run()).analysis,/HTTP 500/);
+  assert.deepEqual(f.calls,['splunk.example']);
+});
+test('WP7 local APIC transaction_id anchors only its own domain and an observed global bridge',async()=>{
+  const local = {transaction_id:request.transaction_id,datetime:now.toISOString(),status_code:500,api_ref:'demo:v1'};
+  const unrelated = {index:'ace',global_transaction_id:request.transaction_id,status_code:401,_raw:'{}'};
+  const a = await fixture([unrelated],{local:true,analytics:[local]}).run();
+  assert.match(a.analysis,/HTTP 500/);
+  assert.doesNotMatch(a.analysis,/401/);
+  const b = await fixture([],{local:true,analytics:[{...local,global_transaction_id:'global-other'}],
+    extra:{'global-other':[{...unrelated,global_transaction_id:'global-other',step:'Response'}]}}).run();
+  assert.match(b.analysis,/ACE_RESPONSE HTTP 401/);
+  await assert.rejects(fixture([],{local:true,analytics:['one','two'].map(global_transaction_id=>
+    ({...local,global_transaction_id}))}).run(),{code:'CHAIN_INCOMPLETE'});
+  await assert.rejects(fixture([{index:'api',transaction_id:request.transaction_id}]).run(),{code:'CHAIN_INCOMPLETE'});
+});
+test('WP7 overlapping searches preserve multiplicity and physical events across reordered fields',async()=>{
+  const row = {...api,common_transaction_id:'shared',caller:['one','two']};
+  const reverse = {...row,caller:['two','one']};
+  const f = fixture([row,row],{extra:{shared:[reverse,reverse]}});
+  assert.equal((await f.run()).sources.splunk,2);
+  const physical = {...row,_cd:'3:15',_bkt:'bucket-1'};
+  const g = fixture([physical],{extra:{shared:[{...physical,caller:reverse.caller},{...physical,_cd:'3:16'}]}});
+  assert.equal((await g.run()).sources.splunk,2);
+});
+
+test('WP7 invalid or identical Splunk indices fail before any upstream call',async()=>{
+  for (const change of [{SPLUNK_TOKEN:undefined},{SPLUNK_INDEX_ACE:'api'},{SPLUNK_INDEX_APIC:undefined},
+    {SPLUNK_HOSTNAME:undefined}]) {
+    let calls = 0;
+    const analyzer = new Analyzer({...config,...change},async()=>{calls++; throw new Error();});
+    await assert.rejects(analyzer.analyzeTransaction(request),{code:'SPLUNK_CONFIG'});
+    assert.equal(calls,0);
+  }
 });

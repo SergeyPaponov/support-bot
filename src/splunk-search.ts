@@ -8,7 +8,7 @@ export type SplunkSearchMode = 'error-details' | 'full-details';
 
 export const apiFields = ['api_ref', 'api_name', 'api_version', 'org_id', 'org_name', 'catalog_id',
   'catalog_name', 'request_method', 'http_method', 'uri_path', 'transaction_id'] as const;
-export const projection = ['_time', 'index', 'caller', 'service', 'step', 'status', 'exact_time',
+export const projection = ['_time', 'index', '_cd', '_bkt', 'splunk_server', 'caller', 'service', 'step', 'status', 'exact_time',
   'global_transaction_id', 'x-global-transaction-id', 'common-transaction-id', 'common_transaction_id', 'ace_transaction_id', 'log_level', 'error_code', 'error_message', 'provider',
   'is_error', 'status_code', 'returnCode', 'raw_status_code', 'raw_return_code', ...apiFields,
   'latency_info', 'time_to_serve_request', 'processTime', 'duration_ms'] as const;
@@ -21,6 +21,7 @@ export function buildSplunkSearch(apic: string, ace: string, id: string, mode: S
 
   const errors = mode === 'error-details';
   const signals = [
+    'isnotnull(mvfind(is_error, "^1$"))',
     ...['status_code', 'raw_status_code', 'returnCode', 'raw_return_code'].map(key =>
       `isnotnull(mvfind(${key}, "^[[:space:]]*[45][0-9][0-9]"))`),
     'isnotnull(mvfind(log_level, "^Error$"))',
@@ -36,12 +37,15 @@ export function buildSplunkSearch(apic: string, ace: string, id: string, mode: S
     "eval caller = coalesce('commonData.caller', domain_name)",
     "eval service = coalesce('commonData.serviceName', 'custom_data.service_name', api_name)",
     "eval step = coalesce('commonData.event', uri_path)",
-    "eval ace_transaction_id = 'commonData.transactionId'",
-    "eval global_transaction_id = coalesce(mvdedup(mvappend('commonData.globalTransactionId', global_transaction_id)), 'commonData.globalTransactionId', global_transaction_id)",
-    "eval common_transaction_id = mvdedup(mvappend(common_transaction_id, 'commonData.commonTransactionId', 'request_http_headers{}.common-transaction-id', 'request_http_headers.common-transaction-id'))",
-    "eval global_transaction_id = mvdedup(mvappend(global_transaction_id, 'request_http_headers{}.x-global-transaction-id', 'request_http_headers.x-global-transaction-id'))",
-    "eval log_level = 'commonData.logLevel'",
-    'eval error_code = errorCode, error_message = errorMessage, provider = providerSystem',
+    ...[
+      ['ace_transaction_id', "'commonData.transactionId'"],
+      ['global_transaction_id', "'commonData.globalTransactionId'", "'x-global-transaction-id'",
+        "'request_http_headers{}.x-global-transaction-id'", "'request_http_headers.x-global-transaction-id'"],
+      ['common_transaction_id', "'common-transaction-id'", "'commonData.commonTransactionId'",
+        "'request_http_headers{}.common-transaction-id'", "'request_http_headers.common-transaction-id'"],
+      ['log_level', "'commonData.logLevel'"], ['error_code','errorCode'], ['error_message','errorMessage'],
+    ].map(fields=>`eval ${fields[0]} = coalesce(mvdedup(mvappend(${fields.join(', ')})), ${fields.join(', ')})`),
+    'eval provider = coalesce(provider, providerSystem)',
     'eval status = mvdedup(mvappend(status_code, raw_status_code, returnCode, raw_return_code))',
     `eval is_error = if(${signals.join(' OR ')}, 1, 0)`,
     ...(errors ? ['eval _raw = if(is_error=1, _raw, null())'] : []),

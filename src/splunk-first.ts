@@ -1,4 +1,5 @@
-import { Registry, category } from './sanitization/protected-values.js';
+import { Dispatcher } from './sanitization/transaction-policy.js';
+import { category } from './sanitization/protected-values.js';
 import { Budget } from './sanitization/formats.js';
 import { currentApicTokens } from './apic-auth.js';
 import { configuredSecrets, splunkSettings, type Config } from './config.js';
@@ -20,25 +21,52 @@ const unavailable = () => new ServiceError('SWAGGER_UNAVAILABLE','API specificat
 
 // The REST envelope includes a resolved identifier. Check it separately from
 // the fixed vocabulary used in the report, including collisions with raw secrets.
-function checkIdentity(value:string, snapshot:ReturnType<typeof normalizeInternal>, config:Config, policy:Policy) {
-  const guard = new Registry(new Budget(policy));
+function checkIdentity(values:string[], snapshot:ReturnType<typeof normalizeInternal>, config:Config, policy:Policy) {
+  if (snapshot.view.partial) throw blocked();
+  const budget = new Budget(policy);
+  let guard: Dispatcher | undefined;
   try {
-    for (const secret of [...configuredSecrets(config), ...currentApicTokens()]) guard.add(secret,'configured');
-    const apic = new Set(snapshot.context.apicTransactions.map(a=>a.eventId));
-    for (const event of snapshot.view.evidence) for (const fact of event.facts) {
-      const key = fact.path.split('/').at(-1)!;
-      const kind = category(key);
-      const metadata = apic.has(event.eventId) && fact.format==='json' && /^\/raw\/(event\/)?api_(name|ref)$/.test(fact.path);
-      if (kind && !(metadata && key==='api_name')) guard.add(fact.value,kind);
-      // A typed name:version is not a free-text key/value pair. A credential
-      // alias still triggers discovery. Every other fact and all secrets remain in scope.
-      const reference = metadata && key==='api_ref' ? parseApiReference(fact.value) : undefined;
-      if (typeof fact.value==='string' && (!reference || category(reference.name)==='credential'))
-        guard.discover(fact.value);
+    guard = new Dispatcher(policy,budget,[...configuredSecrets(config), ...currentApicTokens()],
+      config.LOG_ADDITIONAL_SENSITIVE_FIELDS);
+    // Run independent protected-value discovery on the original documents. Facts
+    // omit containers, undecodable bodies and credentials inherited from parents.
+    for (const event of snapshot.context.events) {
+      if (event.source==='UNKNOWN') throw blocked();
+      const row = snapshot.evidence.original(event.id)!;
+      const parts = typeof row._raw==='string' ? [row._raw] : row._raw ?? [];
+      const docs = snapshot.evidence.parsed(event.id);
+      if (parts.length!==docs.length || (event.errorIndicators.length && !parts.length)) throw blocked();
+      for (const part of parts) budget.input(part);
+      for (const doc of docs) {
+        const data = {...doc};
+        if (event.source==='APIC') {
+          // Validated root identity selectors are the comparison targets. Keep
+          // every nested occurrence and every credential alias in discovery.
+          const ref = parseApiReference(data.api_ref);
+          if (ref && category(ref.name)!=='credential') delete data.api_ref;
+          for (const key of ['api_name','org_name','catalog_name','org_id','catalog_id'])
+            if (typeof data[key]==='string' && /^[A-Za-z0-9_.-]+$/.test(data[key])) delete data[key];
+        }
+        guard.collectRaw(data,event.source,[],false);
+      }
+      guard.collect({errorCode:row.error_code,errorMessage:row.error_message},'/metadata','metadata',[]);
     }
-    if (guard.containsProtected(value)) throw blocked();
+    if (guard.incomplete) throw blocked();
+    for (const value of values) if (guard.containsProtected(value)) throw blocked();
   } catch { throw blocked(); }
-  finally { guard.clear(); }
+  finally { guard?.clear(); }
+}
+
+// Physical bucket/offset identifies a Splunk event. Without it, canonicalize
+// projected multivalue sets only. Raw strings and nested payload order are evidence.
+function eventKey(row:SplunkRow) {
+  if (typeof row._cd==='string' && row._cd && typeof row.index==='string' &&
+      (typeof row._bkt==='string' && row._bkt || typeof row.splunk_server==='string' && row.splunk_server))
+    return JSON.stringify(['event',row.index,row._bkt || row.splunk_server,row._cd]);
+  const canonical = Object.entries(row).map(([key,value])=>[key,
+    Array.isArray(value) && key!=='_raw' && key!=='latency_info' ? [...value].sort() : value]);
+  return JSON.stringify(canonical,(_key,v)=>v && typeof v==='object' && !Array.isArray(v)
+    ? Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])) : v);
 }
 
 export async function splunkFirst(config: Config, providers: Providers, search: AnalyticsSearchInput,
@@ -64,7 +92,7 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
     rows.push(row);
   }
   function chain() {
-    return buildTransactionContext(rows,transactionId,mapping,'error-details','CHECKED',policy.limits);
+    return buildTransactionContext(rows,transactionId,mapping,'error-details','CHECKED',policy.limits,config.APIC_TRANSACTION_FIELD==='transaction_id');
   }
   // Preserve multiplicity within each result. Overlapping searches are not independent observations.
   async function discover(id: string) {
@@ -73,7 +101,7 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
     if (batch.countState==='PARTIAL' || batch.countState==='MISSING') warnings.add('SEARCH_COUNT_UNVERIFIED');
     const counts = new Map<string,number>();
     for (const row of batch) {
-      const key = JSON.stringify(row);
+      const key = eventKey(row);
       const count = (counts.get(key) ?? 0)+1;
       counts.set(key,count);
       if (count > (seen.get(key) ?? 0)) {
@@ -98,8 +126,11 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
   await expand();
   const apic = current.context.events.filter(e=>e.source==='APIC');
   let analytics = 0;
-  if (!apic.length || apic.some(e=>e.errorIndicators.length && (e.detailAvailability!=='AVAILABLE' ||
-      current.context.dataAvailability.apiIdentity!=='OBSERVED'))) {
+  if (current.context.normalizationWarnings.some(w=>w.code==='RAW_LIMIT')) throw blocked();
+  const missingErrorDetails = current.context.events.some(e=>e.errorIndicators.length &&
+    (e.detailAvailability!=='AVAILABLE' || current.context.normalizationWarnings.some(w=>
+      w.eventId===e.id && (w.code==='OPAQUE_RAW' || w.code==='RAW_LIMIT'))));
+  if (!apic.length || current.context.dataAvailability.apiIdentity!=='OBSERVED' || missingErrorDetails) {
     let logs: LogEntry[];
     try { logs = await providers.apiConnectEvents(search); }
     catch { throw new ServiceError('ANALYTICS_UNAVAILABLE','API Connect Analytics unavailable'); }
@@ -113,7 +144,12 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
       const matches = apic.filter(e=>typeof doc.transaction_id==='string' && !!doc.transaction_id &&
         e.api?.transaction_id===doc.transaction_id);
       const previousLength = rows.length;
-      if (matches.length===1 && logs.length===1 && doc.global_transaction_id===transactionId) {
+      const anchor = matches[0];
+      const sameScope = config.APIC_TRANSACTION_FIELD==='transaction_id'
+        ? doc.transaction_id===transactionId && (!anchor?.globalTransactionId || !doc.global_transaction_id ||
+          anchor.globalTransactionId===doc.global_transaction_id)
+        : doc.global_transaction_id===transactionId;
+      if (matches.length===1 && logs.length===1 && sameScope) {
         const original = rows[matches[0]!.originalPosition]!;
         if (!original._raw) {
           original._raw = JSON.stringify(doc);
@@ -138,7 +174,7 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
 
   // WP6 trusted side only. No LLM transport, authorization ticket or raw text reaches REST.
   const snapshot = (() => {
-    try { return normalizeInternal(JSON.stringify({results:rows}),transactionId,mapping,policy.limits,[],true); }
+    try { return normalizeInternal(JSON.stringify({results:rows}),transactionId,mapping,policy.limits,[],config.APIC_TRANSACTION_FIELD); }
     catch { throw blocked(); }
   })();
   const result = (() => {
@@ -149,14 +185,19 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
     ({id:eventId,source:'api-connect',data:metadata}));
   let apiId = 'UNKNOWN', spec: string|undefined;
   const plan = result.analysisPlan;
-  if (result.apiIdentity==='OBSERVED') {
+  if (snapshot.context.events.some(e=>e.errorIndicators.length && e.detailAvailability!=='AVAILABLE')) {
+    warnings.add('IDENTITY_WITHHELD');
+    warnings.add('CHAIN_INCOMPLETE');
+    if (plan.swagger==='REQUIRED') throw blocked();
+  } else if (result.apiIdentity==='OBSERVED') {
     try {
       const identity = transactionApiIdentity(apiLogs,config);
       apiId = identity.apiRef ?? [identity.name,identity.version].join(':');
-      checkIdentity(apiId,snapshot,config,policy);
+      checkIdentity([apiId,identity.name,identity.version!,identity.org,identity.catalog,
+        ...identity.orgAliases,...identity.catalogAliases],snapshot,config,policy);
       if (plan.swagger!=='NOT_REQUIRED') {
         const resolved = await providers.resolveTransactionApi(apiLogs);
-        checkIdentity(resolved.apiId,snapshot,config,policy);
+        checkIdentity([resolved.apiId,resolved.identity.version!],snapshot,config,policy);
         spec = JSON.stringify(await providers.spec(resolved.apiId,resolved.identity));
         apiId = resolved.apiId;
       }
@@ -169,7 +210,7 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
     warnings.add('API_IDENTITY_'+result.apiIdentity);
     if (plan.swagger==='REQUIRED') throw unavailable();
   }
-  if (apiId!=='UNKNOWN') checkIdentity(apiId,snapshot,config,policy);
+  if (apiId!=='UNKNOWN') checkIdentity([apiId],snapshot,config,policy);
   const validation = await localValidation(snapshot,plan,spec,policy.limits).catch(()=>{throw failed();});
   if (validation.limitation) warnings.add(validation.limitation);
   for (const code of result.limitations) {
