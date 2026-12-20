@@ -81,6 +81,10 @@ const configSchema = z.object({
   LLM_CATALOG: connectorId,
   LLM_CONNECTOR_ID: connectorId,
   LLM_API_KEY: z.string().min(1),
+  LLM_MODE: z.enum(['disabled','test']).default('disabled'),
+  LLM_TEST_RELEASE_FILE: optionalSetting(z.string().min(1)),
+  LLM_TIMEOUT_MS: z.coerce.number().int().min(100).max(120000).default(60000),
+  LLM_MAX_RESPONSE_MB: z.coerce.number().positive().max(2).optional(),
   UPSTREAM_TIMEOUT_MS: z.coerce.number().int().min(100).max(120000).default(20000),
   MAX_CONCURRENT_ANALYSES: z.coerce.number().int().min(1).max(50).default(4),
   SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(1).max(2147483647).default(90000),
@@ -99,7 +103,12 @@ export function configuredSecrets(config: Partial<Record<typeof credentialKeys[n
   return credentialKeys.map(key => config[key]).filter((value): value is string => !!value);
 }
 export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  const result = configSchema.safeParse(env);
+  const mib = env.LLM_MAX_RESPONSE_MB;
+  const bytes = mib === undefined ? undefined : Number(mib) * 1048576;
+  if (bytes !== undefined && (!Number.isSafeInteger(bytes) ||
+      (env.LLM_MAX_RESPONSE_BYTES !== undefined && Number(env.LLM_MAX_RESPONSE_BYTES) !== bytes)))
+    throw new Error('Invalid configuration: inconsistent LLM response limits');
+  const result = configSchema.safeParse(bytes === undefined ? env : {...env, LLM_MAX_RESPONSE_BYTES:bytes});
   if (!result.success) throw new Error('Invalid configuration: ' + result.error.issues.map(i => `${i.path.join('.')}: ${i.message}`).join('; '));
   return result.data;
 }

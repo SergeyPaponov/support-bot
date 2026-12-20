@@ -1,3 +1,6 @@
+import { createPrivateAnalysis } from './llm/private-analysis.js';
+import type { Fetch } from './http.js';
+import { getLogger } from './observability/context.js';
 import { Dispatcher } from './sanitization/transaction-policy.js';
 import { category } from './sanitization/protected-values.js';
 import { Budget } from './sanitization/formats.js';
@@ -72,7 +75,7 @@ function eventKey(row:SplunkRow) {
 }
 
 export async function splunkFirst(config: Config, providers: Providers, search: AnalyticsSearchInput,
-  policy: Policy, rules: unknown = []) {
+  policy: Policy, rules: unknown = [], fetcher:Fetch = fetch) {
   const settings = splunkSettings.safeParse(config);
   if (!settings.success || settings.data.SPLUNK_INDEX_APIC === settings.data.SPLUNK_INDEX_ACE)
     throw new ServiceError('SPLUNK_CONFIG','Missing or invalid Splunk configuration',500);
@@ -220,7 +223,7 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
     if (/^(NO_APIC|NO_ACE|MISSING_|CORRELATION_|UNVERIFIED_|UNCERTAIN_|LOCAL_DETAILS|UNKNOWN_)/.test(code))
       warnings.add('CHAIN_INCOMPLETE');
   }
-  const analysis = [
+  let analysis = [
     '### '+result.outcome,
     ...result.observations.map(o=>'- '+o.eventType+(o.httpStatus ? ' HTTP '+o.httpStatus : '')+' ('+ref(o.eventId)+')'),
     ...result.diagnoses.map(d=>'- '+d.category+' ('+ref(d.eventId)+', '+d.categoryConfidence+')'),
@@ -229,6 +232,20 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
     '- Contract validation '+validation.status,
     ...validation.findings.filter(f=>f.result==='fail').map(f=>'- Failed '+f.constraint),
   ].join('\n');
+  if (config.LLM_MODE==='test') {
+    warnings.delete('LLM_RELEASE_PENDING');
+    try {
+      const flow=createPrivateAnalysis({server:config,policy,mapping},fetcher);
+      const handle=await flow.analyze(JSON.stringify({results:rows}),transactionId,spec);
+      const output=await flow.send(flow.prepare(handle));
+      analysis+='\n\n### Supplementary LLM recommendations (unverified hypotheses)\n'+output;
+    } catch (error) {
+      const code=error instanceof ServiceError && ['LLM_RELEASE_PENDING','LLM_RESPONSE_TOO_LARGE','LLM_FAILED'].includes(error.code)
+        ? error.code : 'LLM_OUTBOUND_BLOCKED';
+      warnings.add(code);
+      getLogger()?.emit('warn','DIAGNOSTIC',{module:'llm',functionName:'supplement',errorCode:code});
+    }
+  }
   return {transactionId,apiId,analysis,sources:{splunk,apiConnect:analytics,
     specification:spec ? 'API Connect' : plan.swagger==='NOT_REQUIRED' ? 'Not required' : 'Unavailable'},warnings:[...warnings]};
 }

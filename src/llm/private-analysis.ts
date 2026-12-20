@@ -17,7 +17,7 @@ import { protectAnalysis } from './response-protection.js';
 import type { Registry } from '../sanitization/protected-values.js';
 import { serializeRequest,checkWire } from './outbound-security-gate.js';
 
-type Server = Pick<Config,'LLM_URL'|'LLM_API_KEY'|'LLM_MAX_RESPONSE_BYTES'|'UPSTREAM_TIMEOUT_MS'|
+type Server = Partial<Config> & Pick<Config,'LLM_URL'|'LLM_API_KEY'|'LLM_MAX_RESPONSE_BYTES'|'UPSTREAM_TIMEOUT_MS'|
   'LLM_ORG'|'LLM_CATALOG'|'LLM_CONNECTOR_ID'|'LOG_ADDITIONAL_SENSITIVE_FIELDS'> & Parameters<typeof configuredSecrets>[0];
 type Options = {
   server:Server; policy:Policy; mapping:{SPLUNK_INDEX_APIC:string;SPLUNK_INDEX_ACE:string;
@@ -33,11 +33,14 @@ const recommendations={
 };
 const answer=z.strictObject({recommendations:z.array(z.enum(['REVIEW_EVIDENCE','CHECK_CONTRACT',
   'CHECK_UPSTREAM','ILLUSTRATIVE_CURL'])).min(1).max(4)});
-const response=z.strictObject({success:z.literal(true),response:z.string().min(1)});
+const response=z.strictObject({success:z.literal(true),response:z.string().min(1),
+  message:z.string().max(1024).optional(),
+  request:z.strictObject({connectorId:z.string().max(256),connectorName:z.string().max(256)}).optional()});
 
 type Summary={analysis:AnalysisResult;validation:Pick<Validation,'status'|'limitation'|'findings'>;
   findings:readonly {findingCode:'ACCOUNT_IDENTIFIER_MISMATCH';result:'OBSERVED'}[]};
-type State={snapshot:InternalSnapshot;summary:Summary;validation:Validation;tokens:string[]};
+type Permit={id:string;fingerprint:string;grant:ReturnType<typeof LlmRelease.requireTest>["grant"]};
+type State={permit?:Permit;snapshot:InternalSnapshot;summary:Summary;validation:Validation;tokens:string[]};
 declare const internal:unique symbol, approved:unique symbol;
 export type InternalAnalysisResult={readonly [internal]:true};
 export type ApprovedRequest={readonly [approved]:true};
@@ -51,7 +54,7 @@ function endpoint(c:Server) {
   });
   const url=new URL(text);
   if (!/^https:\/\/[^/?#@\\\s{}]+(?:\/[^?#{}\\\s]*)?$/.test(text) || url.username || url.password ||
-      !/^[\x21-\x7e]+$/.test(c.LLM_API_KEY) || configuredSecrets(c).some(s=>text.includes(s) ||
+      !/^[\x20-\x7e]+$/.test(c.LLM_API_KEY) || c.LLM_API_KEY.trim()!==c.LLM_API_KEY || configuredSecrets(c).some(s=>text.includes(s) ||
         decodeURIComponent(text).includes(s) || text.includes(Buffer.from(s).toString('base64url')))) throw failure();
   return url.href;
 }
@@ -60,7 +63,8 @@ function endpoint(c:Server) {
 export function createPrivateAnalysis(options:Options,fetcher:Fetch) {
   const server=Object.freeze({...options.server});
   const url=endpoint(server);
-  const timeout=z.number().int().min(100).max(120000).parse(server.UPSTREAM_TIMEOUT_MS);
+  const testMode=server.LLM_MODE==='test';
+  const timeout=z.number().int().min(100).max(120000).parse(testMode ? server.LLM_TIMEOUT_MS : server.UPSTREAM_TIMEOUT_MS);
   const maximum=z.number().int().min(1).max(2097152).parse(server.LLM_MAX_RESPONSE_BYTES);
   const policy=immutable(validatePolicy(options.policy));
   const mapping=Object.freeze({...options.mapping});
@@ -69,19 +73,48 @@ export function createPrivateAnalysis(options:Options,fetcher:Fetch) {
   if (typeof json!=='string' || Buffer.byteLength(json)>128000) throw failure();
   const diagnostics=diagnosticOptions.parse(parseStructured(json,false,12,12000));
   const sessions=new WeakMap<InternalAnalysisResult,State>();
-  type Pending={body:string; guard:Registry; refs:Set<string>};
+  type Pending={permit?:Permit;body:string; guard:Registry; refs:Set<string>};
   const requests=new WeakMap<ApprovedRequest,Pending>();
 
   async function analyze(text:string,id:string,spec?:string):Promise<InternalAnalysisResult> {
+    const permit=testMode ? {id,...LlmRelease.requireTest(server,id,policy)} : undefined;
     try {
-      const snapshot=normalizeInternal(text,id,mapping,policy.limits,diagnostics.templates);
-      const analysis=analyzeTransaction(snapshot.view,diagnostics.rules);
+      if (permit && (permit.grant.apicIndex!==mapping.SPLUNK_INDEX_APIC ||
+          permit.grant.aceIndex!==mapping.SPLUNK_INDEX_ACE || permit.grant.endpoint!==url)) throw failure();
+      const mode=permit?.grant.field ?? false;
+      const snapshot=normalizeInternal(text,id,mapping,policy.limits,permit ? [] : diagnostics.templates,mode);
+      const analysis=analyzeTransaction(snapshot.view,permit ? permit.grant.rules : diagnostics.rules);
       const validation=await localValidation(snapshot,analysis.analysisPlan,spec,policy.limits);
       const summary=immutable<Summary>({analysis,validation:{status:validation.status,
         limitation:validation.limitation,findings:validation.findings},
         findings:accountMismatch(snapshot)?[{findingCode:'ACCOUNT_IDENTIFIER_MISMATCH',result:'OBSERVED'}]:[]});
       const handle=ticket<InternalAnalysisResult>();
-      sessions.set(handle,{snapshot,summary,validation,tokens:currentApicTokens()});
+      // The WP6 sanitizer requires explicit global ownership. A local anchor
+      // may use its observed bridge only if a second normalization proves
+      // exactly the same event membership. Never rewrite transaction fields.
+      let disclosure=snapshot;
+      if (mode==='transaction_id') {
+        const bridge=snapshot.context.events.find(e=>e.api?.transaction_id===id)?.globalTransactionId;
+        if (typeof bridge!=='string') throw failure();
+        disclosure=normalizeInternal(text,bridge,mapping,policy.limits,[],'global_transaction_id');
+        const ids=(s:InternalSnapshot)=>s.context.events.map(e=>e.id).join(',');
+        if (ids(snapshot)!==ids(disclosure)) throw failure();
+      }
+      if (permit && (!disclosure.context.events.length || disclosure.context.unverifiedEvents.length ||
+          disclosure.context.excludedEvents.length)) throw failure();
+      const tokens=[...currentApicTokens()];
+      if (permit) {
+        // Protect the credential separately when Authorization includes a scheme.
+        tokens.push(id,server.LLM_API_KEY.replace(/^[^ ]+ +/,''));
+        for (const event of disclosure.context.events) {
+          const row=disclosure.evidence.original(event.id)!;
+          for (const field of [row.common_transaction_id,row['common-transaction-id'],row.transaction_id]) {
+            for (const value of Array.isArray(field) ? field : [field])
+              if (value!=null && value!=='') tokens.push(String(value));
+          }
+        }
+      }
+      sessions.set(handle,{permit,snapshot:disclosure,summary,validation,tokens});
       return handle;
     } catch { throw failure('INTERNAL_ANALYSIS_BLOCKED'); }
   }
@@ -100,13 +133,13 @@ export function createPrivateAnalysis(options:Options,fetcher:Fetch) {
     let guard:Registry|undefined;
     try {
       if (!state) throw failure();
-      const {snapshot,summary,validation,tokens}=state;
+      const {snapshot,summary,validation,tokens,permit}=state;
       const pending=withDisclosure({policy,config:server,tokens,context:snapshot.context,evidence:snapshot.evidence},
         (safe,scan,retain)=>{
-          const docs=buildOutbound(safe,snapshot.view,summary.analysis,validation,!!summary.findings.length,policy,allow);
+          const docs=buildOutbound(safe,snapshot.view,summary.analysis,validation,!!summary.findings.length,policy,permit?.grant.disclosure ?? allow);
           // Also pre-screen the fixed phrases for legacy connector replies.
           scan(JSON.stringify(recommendations));
-          const body=checkWire(serializeRequest(docs),docs,scan);
+          const body=checkWire(serializeRequest(docs,maximum),docs,scan,maximum);
           guard=retain();
           // Include withheld diagnostic strings even when their key was not a known credential alias.
           const visible=new Set(docs[0].details?.map(d=>d.value));
@@ -116,7 +149,7 @@ export function createPrivateAnalysis(options:Options,fetcher:Fetch) {
               guard.add(f.value,'identifier');
           }
           const refs=new Set([...docs[0].timeline.map(e=>e.id),...docs[0].evidence.map(e=>e.ref)]);
-          return {body,guard,refs};
+          return {body,guard,refs,permit};
         });
       const request=ticket<ApprovedRequest>();
       logger?.emit('info','LLM_GATE_DECISION',{module:'llm',functionName:'prepare',status:'APPROVED',
@@ -135,12 +168,14 @@ export function createPrivateAnalysis(options:Options,fetcher:Fetch) {
     const pending=requests.get(request);
     requests.delete(request);
     if (!pending) throw failure();
-    const {body,guard,refs}=pending;
+    const {body,guard,refs,permit}=pending;
+    const logger=getLogger();
     let tooLarge=false;
     try {
-      LlmRelease.requireApproval(fetcher,url);
+      if (permit) LlmRelease.requireTest(server,permit.id,policy,permit.fingerprint);
+      else LlmRelease.requireApproval(fetcher,url);
       const text=await requestText(fetcher,'LLM connector',url,{method:'POST',body,
-        headers:{authorization:'Bearer '+server.LLM_API_KEY,'content-type':'application/json'}},timeout,{
+        headers:{authorization:permit ? server.LLM_API_KEY : 'Bearer '+server.LLM_API_KEY,'content-type':'application/json'}},timeout,{
         logResponseBody:false,maxResponseBytes:6*maximum+65536,oversizedCode:'LLM_RESPONSE_TOO_LARGE',
         sanitizeTransportError:err=>{
           tooLarge=err instanceof ServiceError && err.code==='LLM_RESPONSE_TOO_LARGE';
@@ -152,16 +187,21 @@ export function createPrivateAnalysis(options:Options,fetcher:Fetch) {
       const parsed=parseStructured(envelope.response,false,8,512);
       const legacy=answer.safeParse(parsed);
       let output:string;
-      if (legacy.success) {
+      if (!permit && legacy.success) {
         const codes=legacy.data.recommendations;
         if (new Set(codes).size!==codes.length) throw failure();
         output=codes.map(code=>recommendations[code]).join('\n');
         if (guard.containsProtected(output)) throw failure();
       } else output=protectAnalysis(parsed,refs,guard);
       if (Buffer.byteLength(output)>maximum) { tooLarge=true; throw failure(); }
+      logger?.emit('info','DIAGNOSTIC',{module:'llm',functionName:'validateResponse',status:'APPROVED'});
       return output;
     } catch (error) {
-      if (error instanceof ServiceError && error.code==='LLM_RELEASE_PENDING') throw error;
+      if (tooLarge) logger?.emit('warn','LLM_RESPONSE_LIMIT',{errorCode:'LLM_RESPONSE_TOO_LARGE',limitBytes:maximum});
+      const pendingRelease=error instanceof ServiceError && error.code==='LLM_RELEASE_PENDING';
+      logger?.emit('warn','DIAGNOSTIC',{module:'llm',functionName:'validateResponse',status:'BLOCKED',
+        errorCode:pendingRelease ? 'LLM_RELEASE_PENDING' : tooLarge ? 'LLM_RESPONSE_TOO_LARGE' : 'LLM_FAILED'});
+      if (pendingRelease) throw error;
       throw failure(tooLarge?'LLM_RESPONSE_TOO_LARGE':'LLM_FAILED');
     }
     finally { guard.clear(); refs.clear(); }

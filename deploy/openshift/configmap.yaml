@@ -36,6 +36,10 @@ data:
   LOG_HTTP_BODY: "all"
   LOG_HTTP_BODY_MAX_BYTES: "65536"
   LOG_INCLUDE_STACK: "true"
+  LLM_MODE: "disabled"
+  LLM_TEST_RELEASE_FILE: ""
+  LLM_TIMEOUT_MS: "60000"
+  LLM_MAX_RESPONSE_MB: "2"
   LLM_MAX_RESPONSE_BYTES: "2097152"
   NO_PROXY: "localhost,127.0.0.1,::1,.svc,.cluster.local"
   # DATA_POLICY_FILE is deliberately absent: default policy is in the image.

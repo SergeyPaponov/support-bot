@@ -64,7 +64,7 @@ export class Analyzer {
       const search = { transactionId: request.transaction_id, ...transactionSearchWindow(this.now()) };
       if (this.options.requireSplunk || this.config.SPLUNK_HOSTNAME || this.config.SPLUNK_TOKEN ||
           this.config.SPLUNK_INDEX_APIC || this.config.SPLUNK_INDEX_ACE)
-        return await splunkFirst(this.config,this.providers,search,this.policy,this.options.diagnosticRules);
+        return await splunkFirst(this.config,this.providers,search,this.policy,this.options.diagnosticRules,this.fetcher);
       const logs = await this.providers.apiConnectEvents(search);
       if (!logs.length) throw new ServiceError('TRANSACTION_NOT_FOUND', `Transaction '${request.transaction_id}' was not found in API Analytics within the last 14 days.`, 404);
       const { apiId, identity } = await this.providers.resolveTransactionApi(logs);
