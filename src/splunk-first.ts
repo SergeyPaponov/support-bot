@@ -2,7 +2,7 @@ import { createPrivateAnalysis } from './llm/private-analysis.js';
 import type { Fetch } from './http.js';
 import { getLogger } from './observability/context.js';
 import { Dispatcher } from './sanitization/transaction-policy.js';
-import { category } from './sanitization/protected-values.js';
+import { category, Registry } from './sanitization/protected-values.js';
 import { Budget } from './sanitization/formats.js';
 import { currentApicTokens } from './apic-auth.js';
 import { configuredSecrets, splunkSettings, type Config } from './config.js';
@@ -22,43 +22,37 @@ const blocked = () => new ServiceError('INTERNAL_ANALYSIS_BLOCKED','Private evid
 const failed = () => new ServiceError('ANALYSIS_FAILED','Deterministic analysis failed',500);
 const unavailable = () => new ServiceError('SWAGGER_UNAVAILABLE','API specification unavailable');
 
-// The REST envelope includes a resolved identifier. Check it separately from
-// the fixed vocabulary used in the report, including collisions with raw secrets.
-function checkIdentity(values:string[], snapshot:ReturnType<typeof normalizeInternal>, config:Config, policy:Policy) {
-  if (snapshot.view.partial) throw blocked();
-  const budget = new Budget(policy);
-  let guard: Dispatcher | undefined;
-  try {
-    guard = new Dispatcher(policy,budget,[...configuredSecrets(config), ...currentApicTokens()],
-      config.LOG_ADDITIONAL_SENSITIVE_FIELDS);
-    // Run independent protected-value discovery on the original documents. Facts
-    // omit containers, undecodable bodies and credentials inherited from parents.
-    for (const event of snapshot.context.events) {
-      if (event.source==='UNKNOWN') throw blocked();
-      const row = snapshot.evidence.original(event.id)!;
-      const parts = typeof row._raw==='string' ? [row._raw] : row._raw ?? [];
-      const docs = snapshot.evidence.parsed(event.id);
-      if (parts.length!==docs.length || (event.errorIndicators.length && !parts.length)) throw blocked();
-      for (const part of parts) budget.input(part);
-      // Apply the same narrow selector exclusions to raw and projected APIC data.
-      const discoveryData = (data:Record<string,unknown>) => {
-        if (event.source==='APIC') {
-          const ref = parseApiReference(data.api_ref);
-          if (ref && category(ref.name)!=='credential') delete data.api_ref;
-          for (const key of ['api_name','org_name','catalog_name','org_id','catalog_id'])
-            if (typeof data[key]==='string' && /^[A-Za-z0-9_.-]+$/.test(data[key])) delete data[key];
-        }
-        return data;
-      };
-      for (const doc of docs) guard.collectRaw(discoveryData({...doc}),event.source,[],false);
-      const {_raw,latency_info,error_code,error_message,...fields} = row;
-      guard.collect(discoveryData({...fields,errorCode:error_code,errorMessage:error_message}),'/metadata','metadata',[]);
-      if (latency_info!=null) guard.collect({latency_info},'/latency','latency',[]);
-    }
-    if (guard.incomplete) throw blocked();
-    for (const value of values) if (guard.containsProtected(value)) throw blocked();
-  } catch { throw blocked(); }
-  finally { guard?.clear(); }
+function diagnostic(functionName:string,errorCode:string) {
+  getLogger()?.emit('warn','DIAGNOSTIC',{module:'splunk-first',functionName,errorCode});
+}
+
+// Discover protected values once, only when an identifier could leave the trusted analysis.
+function collectDisclosureEvidence(snapshot:ReturnType<typeof normalizeInternal>,guard:Dispatcher) {
+  if (snapshot.view.partial) return false;
+  const budget=guard.budget;
+  for (const event of snapshot.context.events) {
+    if (event.source==='UNKNOWN') return false;
+    const row = snapshot.evidence.original(event.id)!;
+    const parts = typeof row._raw==='string' ? [row._raw] : row._raw ?? [];
+    const docs = snapshot.evidence.parsed(event.id);
+    if (parts.length!==docs.length || (event.errorIndicators.length && !parts.length)) return false;
+    for (const part of parts) budget.input(part);
+    // Apply the same narrow selector exclusions to raw and projected APIC data.
+    const discoveryData = (data:Record<string,unknown>) => {
+      if (event.source==='APIC') {
+        const ref = parseApiReference(data.api_ref);
+        if (ref && category(ref.name)!=='credential') delete data.api_ref;
+        for (const key of ['api_name','org_name','catalog_name','org_id','catalog_id'])
+          if (typeof data[key]==='string' && /^[A-Za-z0-9_.-]+$/.test(data[key])) delete data[key];
+      }
+      return data;
+    };
+    for (const doc of docs) guard.collectRaw(discoveryData({...doc}),event.source,[],false);
+    const {_raw,latency_info,error_code,error_message,...fields} = row;
+    guard.collect(discoveryData({...fields,errorCode:error_code,errorMessage:error_message}),'/metadata','metadata',[]);
+    if (latency_info!=null) guard.collect({latency_info},'/latency','latency',[]);
+  }
+  return !guard.incomplete;
 }
 
 // Physical coordinates establish multiplicity, but do not imply equal evidence.
@@ -139,6 +133,7 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
     let logs: LogEntry[];
     try { logs = await providers.apiConnectEvents(search); }
     catch {
+      diagnostic('apiConnectEvents','ANALYTICS_UNAVAILABLE');
       if (config.LLM_MODE!=='test' || !current.context.events.length)
         throw new ServiceError('ANALYTICS_UNAVAILABLE','API Connect Analytics unavailable');
       logs=[];
@@ -186,46 +181,93 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
   // WP6 trusted side only. No LLM transport, authorization ticket or raw text reaches REST.
   const snapshot = (() => {
     try { return normalizeInternal(JSON.stringify({results:rows}),transactionId,mapping,policy.limits,[],config.APIC_TRANSACTION_FIELD); }
-    catch { throw blocked(); }
+    catch { diagnostic('normalizeInternal','INTERNAL_ANALYSIS_BLOCKED'); throw blocked(); }
   })();
   const result = (() => {
     try { return analyzeTransaction(snapshot.view,rules); }
-    catch { throw failed(); }
+    catch { diagnostic('analyzeTransaction','ANALYSIS_FAILED'); throw failed(); }
   })();
   const apiLogs: LogEntry[] = snapshot.context.apicTransactions.map(({eventId,metadata})=>
     ({id:eventId,source:'api-connect',data:metadata}));
   let apiId = 'UNKNOWN', spec: string|undefined;
   const plan = result.analysisPlan;
-  if (snapshot.context.events.some(e=>e.errorIndicators.length && e.detailAvailability!=='AVAILABLE')) {
+  const withhold=(stage:string,code:string)=>{
+    apiId='UNKNOWN';
     warnings.add('IDENTITY_WITHHELD');
+    diagnostic(stage,code);
+  };
+  if (snapshot.context.events.some(e=>e.errorIndicators.length && e.detailAvailability!=='AVAILABLE')) {
+    withhold('apiIdentity','IDENTITY_EVIDENCE_INCOMPLETE');
     warnings.add('CHAIN_INCOMPLETE');
-    if (plan.swagger==='REQUIRED' && config.LLM_MODE!=='test') throw blocked();
   } else if (result.apiIdentity==='OBSERVED') {
+    let stage='transactionApiIdentity';
+    let guard:Dispatcher|undefined;
+    const tokens=new Registry(new Budget(policy));
+    const seenTokens=new Set<string>();
+    // Management can acquire new tokens between selector, document and REST checks.
+    const permitted=(values:string[])=>{
+      for (const token of currentApicTokens()) if (!seenTokens.has(token)) {
+        tokens.add(token,'configured');
+        seenTokens.add(token);
+      }
+      return values.every(value=>!!value && !!guard && !guard.containsProtected(value) && !tokens.containsProtected(value));
+    };
     try {
-      const identity = transactionApiIdentity(apiLogs,config);
-      apiId = identity.apiRef ?? [identity.name,identity.version].join(':');
-      checkIdentity([apiId,identity.name,identity.version!,identity.org,identity.catalog,
-        ...identity.orgAliases,...identity.catalogAliases],snapshot,config,policy);
-      if (plan.swagger!=='NOT_REQUIRED') {
-        const resolved = await providers.resolveTransactionApi(apiLogs);
-        checkIdentity([resolved.apiId,resolved.identity.version!],snapshot,config,policy);
-        spec = JSON.stringify(await providers.spec(resolved.apiId,resolved.identity));
-        apiId = resolved.apiId;
+      const identity=transactionApiIdentity(apiLogs,config);
+      const candidate=identity.apiRef ?? [identity.name,identity.version].join(':');
+      stage='identityDisclosure';
+      guard=new Dispatcher(policy,new Budget(policy),configuredSecrets(config),config.LOG_ADDITIONAL_SENSITIVE_FIELDS);
+      const selectors=[candidate,identity.name,identity.version!,identity.org,identity.catalog,
+        ...identity.orgAliases,...identity.catalogAliases];
+      if (!collectDisclosureEvidence(snapshot,guard)) withhold(stage,'IDENTITY_EVIDENCE_INCOMPLETE');
+      else if (!permitted(selectors)) withhold(stage,'IDENTITY_SELECTOR_WITHHELD');
+      else {
+        apiId=candidate;
+        if (plan.swagger!=='NOT_REQUIRED') {
+          stage='resolveTransactionApi';
+          const resolved=await providers.resolveTransactionApi(apiLogs);
+          stage='managementDisclosure';
+          const target=resolved.identity;
+          if (!permitted([resolved.apiId,target.name,target.version!,target.org,target.catalog,
+            ...target.orgAliases,...target.catalogAliases])) withhold(stage,'IDENTITY_TARGET_WITHHELD');
+          else {
+            stage='retrieveSwagger';
+            spec=JSON.stringify(await providers.spec(resolved.apiId,target));
+            apiId=resolved.apiId;
+          }
+        }
       }
     } catch (error) {
-      if (error instanceof ServiceError && error.code==='INTERNAL_ANALYSIS_BLOCKED') throw error;
-      if (plan.swagger==='REQUIRED') throw unavailable();
-      warnings.add(plan.swagger==='OPTIONAL' ? 'SWAGGER_UNAVAILABLE' : 'API_IDENTITY_UNRESOLVED');
+      if (stage==='resolveTransactionApi' && error instanceof ServiceError &&
+          (error.code==='API_IDENTITY_AMBIGUOUS' || error.code==='API_IDENTITY_UNRESOLVED')) {
+        warnings.add(error.code);
+        withhold(stage,error.code);
+      } else if (stage==='resolveTransactionApi' || stage==='retrieveSwagger') {
+        diagnostic(stage,'SWAGGER_UNAVAILABLE');
+        if (plan.swagger==='REQUIRED') throw unavailable();
+        warnings.add('SWAGGER_UNAVAILABLE');
+      } else {
+        if (stage==='transactionApiIdentity') warnings.add('API_IDENTITY_UNRESOLVED');
+        withhold(stage,stage==='transactionApiIdentity'?'API_IDENTITY_UNRESOLVED':'IDENTITY_INSPECTION_FAILED');
+      }
+    } finally {
+      try {
+        if (apiId!=='UNKNOWN' && !permitted([apiId])) withhold('restDisclosure','IDENTITY_REST_WITHHELD');
+      } catch { withhold('restDisclosure','IDENTITY_INSPECTION_FAILED'); }
+      guard?.clear();
+      tokens.clear();
+      seenTokens.clear();
     }
   } else {
     warnings.add('API_IDENTITY_'+result.apiIdentity);
-    if (plan.swagger==='REQUIRED') {
-      if (config.LLM_MODE!=='test') throw unavailable();
-      warnings.add('SWAGGER_UNAVAILABLE');
-    }
+    diagnostic('apiIdentity','API_IDENTITY_UNRESOLVED');
+    if (plan.swagger==='REQUIRED' && config.LLM_MODE!=='test') throw unavailable();
   }
-  if (apiId!=='UNKNOWN') checkIdentity([apiId],snapshot,config,policy);
-  const validation = await localValidation(snapshot,plan,spec,policy.limits).catch(()=>{throw failed();});
+  if (apiId==='UNKNOWN' && plan.swagger!=='NOT_REQUIRED') warnings.add('SWAGGER_UNAVAILABLE');
+  const validation = await localValidation(snapshot,plan,spec,policy.limits).catch(()=>{
+    diagnostic('localValidation','ANALYSIS_FAILED');
+    throw failed();
+  });
   if (validation.limitation) warnings.add(validation.limitation);
   for (const code of result.limitations) {
     warnings.add(code);

@@ -1,3 +1,4 @@
+import { runWithLogContext } from '../src/observability/context.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -41,6 +42,7 @@ function fixture(rows: unknown[], options: {status?:number; timeout?:boolean; an
     }
     if (host==='analytics.example') return Response.json({total:options.analytics?.length ?? 0,events:options.analytics ?? []},
       {status:options.analyticsStatus ?? 200});
+    if (host==='management.example' && options.listId==='') return Response.json({total_results:0,results:[]});
     if (host==='management.example' && options.listId && !String(url).endsWith('/document'))
       return Response.json({total_results:1,results:[{name:'demo',version:'v1',id:options.listId}]});
     if (host==='management.example') return Response.json(spec,{status:options.managementStatus ?? 200});
@@ -147,10 +149,42 @@ test('WP7 partial Analytics cannot establish absence, Analytics evidence keeps i
   assert.match(result.analysis,/HTTP 500 \(apic:1\)/);
   assert.doesNotMatch(result.analysis,/splunk:/);
 });
+async function expectWithheld(f:ReturnType<typeof fixture>) {
+  const result=await f.run();
+  assert.equal(result.apiId,'UNKNOWN');
+  assert.ok(result.warnings.includes('IDENTITY_WITHHELD'));
+  assert.match(result.analysis,/Contract validation/);
+  assert.doesNotMatch(JSON.stringify(result),/PRIVATE|synthetic-llm-secret|A-1|password|Bearer demo/);
+}
+
+test('WP7 required contract with an unsafe selector retains diagnosis and logs only safe diagnostics',async()=>{
+  const logs=captureLogs();
+  const f=fixture([{...api,status_code:400,_raw:JSON.stringify({password:'demo',errorCode:'DEMO_TEST'})}],{rules:[rule]});
+  const result=await runWithLogContext(logs.logger,f.run);
+  assert.equal(result.apiId,'UNKNOWN');
+  assert.match(result.analysis,/REQUEST_VALIDATION/);
+  assert.ok(result.warnings.includes('SWAGGER_UNAVAILABLE'));
+  assert.deepEqual(f.calls,['splunk.example']);
+  const diagnostics=logs.allRecords().filter(r=>r.event==='DIAGNOSTIC');
+  assert.match(JSON.stringify(diagnostics),/IDENTITY_SELECTOR_WITHHELD/);
+  assert.match(JSON.stringify(diagnostics),/identityDisclosure/);
+  assert.doesNotMatch(JSON.stringify(diagnostics),/password|demo|DEMO_TEST|synthetic-private-token/);
+});
+
+test('WP7 unresolved Management lookup does not discard the diagnosis or request a document',async()=>{
+  const f=fixture([{...api,api_ref:undefined,api_name:'demo',api_version:'v1',status_code:400}],
+    {rules:[rule],listId:''});
+  const result=await f.run();
+  assert.equal(result.apiId,'UNKNOWN');
+  assert.ok(result.warnings.includes('API_IDENTITY_UNRESOLVED'));
+  assert.match(result.analysis,/REQUEST_VALIDATION/);
+  assert.deepEqual(f.calls,['splunk.example','management.example']);
+});
+
 test('WP7 rejects credential collisions before returning or forwarding API identity',async()=>{
   for (const secret of ['A-1',config.LLM_API_KEY]) {
     const f = fixture([{...api,api_ref:secret+':v1',status_code:400,_raw:'{"password":"A-1"}'}]);
-    await assert.rejects(f.run(),{code:'INTERNAL_ANALYSIS_BLOCKED'});
+    await expectWithheld(f);
     assert.deepEqual(f.calls,['splunk.example']);
   }
 });
@@ -158,14 +192,14 @@ test('WP7 typed payments API version remains usable unless independently protect
   const event = {global_transaction_id:request.transaction_id,datetime:now.toISOString(),
     status_code:500,api_ref:'payments:1.0'};
   assert.equal((await fixture([],{analytics:[event]}).run()).apiId,'payments:1.0');
-  await assert.rejects(fixture([],{analytics:[{...event,password:'1.0'}]}).run(),{code:'INTERNAL_ANALYSIS_BLOCKED'});
+  await expectWithheld(fixture([],{analytics:[{...event,password:'1.0'}]}));
 });
 
 test('WP7 identity cannot be released from partial, malformed or opaque evidence',async()=>{
   for (const raw of ['opaque','{"unfinished":','{"request_body":"opaque"}','{"request_body":"{broken"}',
     '{"nested":{"password":["demo"]}}','{"request_http_headers":[{"Authorization":"Bearer demo"}]}']) {
     const f = fixture([{...api,status_code:400,_raw:raw}]);
-    await assert.rejects(f.run(),{code:'INTERNAL_ANALYSIS_BLOCKED'});
+    await expectWithheld(f);
     assert.ok(!f.calls.includes('management.example'));
   }
 });
@@ -173,12 +207,12 @@ test('WP7 every Management selector and resolved ID is screened before use',asyn
   for (const value of ['dev','internal','demo','v1','orgalias','catalogalias']) {
     const f = fixture([{...api,status_code:400,org_name:'dev',org_id:'orgalias',catalog_name:'internal',
       catalog_id:'catalogalias',_raw:JSON.stringify({password:value})}]);
-    await assert.rejects(f.run(),{code:'INTERNAL_ANALYSIS_BLOCKED'});
+    await expectWithheld(f);
     assert.deepEqual(f.calls,['splunk.example']);
   }
   const f = fixture([{...api,api_ref:undefined,api_name:'demo',api_version:'v1',status_code:400}],
     {listId:'PRIVATE'});
-  await assert.rejects(f.run(),{code:'INTERNAL_ANALYSIS_BLOCKED'});
+  await expectWithheld(f);
   assert.deepEqual(f.calls,['splunk.example','management.example']);
 });
 test('WP7 enrichment considers all confirmed steps and avoids complete chains',async()=>{
@@ -231,7 +265,7 @@ test('WP7 invalid or identical Splunk indices fail before any upstream call',asy
 test('WP7 projected latency secrets protect Management selectors even without raw duplicates',async()=>{
   for (const password of ['demo','v1','dev','internal','alias']) {
     const f = fixture([{...api,status_code:400,org_name:'dev',org_id:'alias',latency_info:{password}}]);
-    await assert.rejects(f.run(),{code:'INTERNAL_ANALYSIS_BLOCKED'});
+    await expectWithheld(f);
     assert.deepEqual(f.calls,['splunk.example']);
   }
   const valid = fixture([{...api,latency_info:{password:'unrelated'}}]);
@@ -246,13 +280,13 @@ test('WP7 same physical coordinate retains new and conflicting observations once
   assert.equal((await f.run()).sources.splunk,3);
   assert.equal((await fixture([row,row]).run()).sources.splunk,1);
   const g = fixture([row],{extra:{shared:[{...row,_raw:'{"password":"demo"}'}]}});
-  await assert.rejects(g.run(),{code:'INTERNAL_ANALYSIS_BLOCKED'});
+  await expectWithheld(g);
 });
 
 test('WP7 projected identifiers and credential-shaped references cannot authorize themselves',async()=>{
   for (const fields of [{transaction_id:'demo'},{api_ref:'password:v1'},{uri_path:'/x?password=demo'}]) {
     const f = fixture([{...api,status_code:400,...fields}]);
-    await assert.rejects(f.run(),{code:'INTERNAL_ANALYSIS_BLOCKED'});
+    await expectWithheld(f);
     assert.deepEqual(f.calls,['splunk.example']);
   }
 });
