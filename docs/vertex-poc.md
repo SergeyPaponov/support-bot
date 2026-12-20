@@ -1,5 +1,4 @@
 ```dotenv
-NODE_ENV=test
 LLM_MODE=test
 LLM_URL=https://aiplatform.connector.local/api/connectors/<connector_id>
 LLM_API_KEY=<operator-issued TEST credential>
@@ -9,6 +8,7 @@ LOG_HTTP_BODY=none
 ```
 
 ```sh
+npm run build
 npm start
 ```
 

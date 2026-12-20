@@ -49,6 +49,7 @@ export const splunkSettings = z.object({
 const configSchema = z.object({
   ...splunkSettings.shape,
   SPLUNK_HOSTNAME: optionalSetting(splunkSettings.shape.SPLUNK_HOSTNAME),
+  SPLUNK_CA_FILE: optionalSetting(z.string().trim().min(1)),
   SPLUNK_TOKEN: optionalSetting(splunkSettings.shape.SPLUNK_TOKEN),
   SPLUNK_INDEX_APIC: optionalSetting(splunkIndex),
   SPLUNK_INDEX_ACE: optionalSetting(splunkIndex),
@@ -82,7 +83,6 @@ const configSchema = z.object({
   LLM_CONNECTOR_ID: connectorId,
   LLM_API_KEY: z.string().min(1),
   LLM_MODE: z.enum(['disabled','test']).default('disabled'),
-  NODE_ENV: z.string().optional(),
   LLM_TEST_DISCLOSURE: optionalSetting(z.string().max(8192)),
   LLM_TIMEOUT_MS: z.coerce.number().int().min(100).max(120000).default(60000),
   LLM_MAX_RESPONSE_MB: z.coerce.number().positive().max(2).optional(),

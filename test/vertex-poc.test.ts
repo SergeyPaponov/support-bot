@@ -29,7 +29,7 @@ const env={...apicAuthConfig,SERVER_API_KEY:headers.authorization.slice(7),LOG_D
   APIC_PLATFORM_URL:'https://analytics.example',APIC_ANALYTICS_SERVICE:'analytics',APIC_ORG:'dev',APIC_CATALOG:'internal',
   APIC_SPEC_URL_TEMPLATE:'https://management.example/spec/{apiId}',SPLUNK_HOSTNAME:'https://splunk.example',
   SPLUNK_TOKEN:'synthetic-splunk-token',SPLUNK_INDEX_APIC:'api',SPLUNK_INDEX_ACE:'ace',
-  NODE_ENV:'test',LLM_MODE:'test',LLM_URL:endpoint,LLM_API_KEY:'Custom synthetic-vertex-key',
+  LLM_MODE:'test',LLM_URL:endpoint,LLM_API_KEY:'Custom synthetic-vertex-key',
   LLM_TEST_DISCLOSURE:JSON.stringify({details:[{kind:'MESSAGE',path:'/raw/message'}]}),
   DATA_POLICY_FILE:join(tmp,'policy.json')};
 const config=readConfig(env);
@@ -106,6 +106,8 @@ test('REST preserves deterministic analysis and sends one exact Vertex POST in b
       assert.ok(!logs.text().includes(wire.files[0].data));
       assert.match(logs.text(),/LLM_GATE_DECISION/);
       assert.match(logs.text(),/validateResponse/);
+      assert.match(logs.text(),/LLM_REQUEST_STARTED/);
+      assert.match(logs.text(),/LLM_REQUEST_COMPLETED/);
       assert.doesNotMatch(logs.text(),/HTTP_RESPONSE_BODY_OUT|HTTP_RESPONSE_BODY_IN/);
     } finally {app.close();}
   }
@@ -113,7 +115,7 @@ test('REST preserves deterministic analysis and sends one exact Vertex POST in b
 
 test('TEST grant is mandatory, specific, revocable, single use and unavailable to legacy transport',async()=>{
   const f=fixture();
-  for (const setting of [{LLM_MODE:'disabled'},{LLM_MODE:undefined},{NODE_ENV:undefined},{NODE_ENV:'production'},
+  for (const setting of [{LLM_MODE:'disabled'},{LLM_MODE:undefined},
     {LLM_URL:'https://other.invalid/api/connectors/mock-id'},{LOG_HTTP_BODY:'all'},{LLM_TEST_DISCLOSURE:'invalid'}]) {
     const denied=fixture(undefined,readConfig({...env,...setting}));
     assert.ok((await denied.run()).warnings.includes('LLM_RELEASE_PENDING'));
@@ -148,6 +150,8 @@ test('Connector errors, redirects and unsafe or malformed replies retain only de
     assert.equal(f.calls.length,1);
     assert.equal(result.analysis,baseline.analysis);
     assert.ok(result.warnings.includes('LLM_FAILED'));
+    assert.match(logs.text(),/LLM_REQUEST_FAILED/);
+    assert.doesNotMatch(logs.text(),/LLM_REQUEST_COMPLETED/);
     assert.doesNotMatch(logs.text(),/PRIVATE|synthetic-vertex-key/);
   }
   const blocked=fixture(undefined,config,{...row,_raw:'{"password":"diagnostic"}'});
@@ -253,4 +257,82 @@ test('Configuration preserves native Windows and Linux policy paths and the exac
     assert.equal(settings.LLM_URL,endpoint);
     assert.equal(settings.LLM_MODE,'test');
   }
+});
+
+test('TEST switch is independent of NODE_ENV, while disabled still makes no connector call',async()=>{
+  const original=process.env.NODE_ENV;
+  try {
+    for (const value of [undefined,'development','production']) {
+      if (value===undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV=value;
+      const active=fixture(undefined,readConfig({...env,NODE_ENV:value}));
+      assert.match((await active.run()).analysis,/Ошибка шлюза/);
+      assert.equal(active.calls.length,1);
+      const off=fixture(undefined,readConfig({...env,NODE_ENV:value,LLM_MODE:undefined}));
+      assert.ok((await off.run()).warnings.includes('LLM_RELEASE_PENDING'));
+      assert.equal(off.calls.length,0);
+    }
+  } finally {
+    if (original===undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV=original;
+  }
+});
+
+test('Confirmed partial evidence reaches Vertex without API identity even when Analytics fails',async()=>{
+  const f=fixture(undefined,config,{...row,api_ref:'',_raw:'{"errorCode":"SYNTHETIC"}'});
+  const result=await f.run();
+  assert.equal(result.apiId,'UNKNOWN');
+  assert.ok(result.warnings.includes('ANALYTICS_UNAVAILABLE'));
+  assert.ok(result.warnings.includes('CHAIN_INCOMPLETE'));
+  assert.match(result.analysis,/HTTP 500/);
+  assert.match(result.analysis,/Ошибка шлюза/);
+  assert.equal(f.calls.length,1);
+});
+
+test('Blocked and failed TEST requests log bounded reasons without server text',async()=>{
+  const denied=fixture(undefined,readConfig({...env,LOG_HTTP_BODY:'all'}));
+  const blocked=captureLogs();
+  await runWithLogContext(blocked.logger,denied.run);
+  assert.equal(denied.calls.length,0);
+  assert.match(blocked.text(),/LLM_REQUEST_BLOCKED/);
+  assert.match(blocked.text(),/LLM_BODY_LOGGING_ENABLED/);
+  assert.doesNotMatch(blocked.text(),/LLM_REQUEST_STARTED/);
+  for (const [reason,reply] of [
+    ['LLM_HTTP_ERROR',()=>new Response('PRIVATE',{status:403})],
+    ['LLM_CONNECTOR_ERROR',()=>Response.json({error:'PRIVATE'})],
+    ['LLM_INVALID_DIAGNOSTIC_JSON',()=>success('PRIVATE')],
+    ['LLM_RESPONSE_REJECTED',()=>success('{}')],
+    ['LLM_TLS_ERROR',()=>{throw new Error('PRIVATE',{cause:{code:'CERT_HAS_EXPIRED'}});}],
+    ['LLM_TIMEOUT',()=>{throw new DOMException('PRIVATE','TimeoutError');}],
+  ] as const) {
+    const logs=captureLogs();
+    await runWithLogContext(logs.logger,fixture(reply).run);
+    assert.match(logs.text(),/LLM_REQUEST_FAILED/);
+    assert.ok(logs.text().includes(reason),reason);
+    assert.doesNotMatch(logs.text(),/PRIVATE|LLM_RELEASE_PENDING|LLM_REQUEST_COMPLETED/);
+  }
+});
+
+test('Splunk CA errors fail locally without changing connector TLS or trusting HTTP',async()=>{
+  const {searchSplunk}=await import('../src/splunk.js');
+  const server=readConfig({...env,SPLUNK_CA_FILE:join(tmp,'absent.pem')});
+  const tls=process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+  for (const host of ['https://127.0.0.1','http://127.0.0.1'])
+    await assert.rejects(searchSplunk({...server,SPLUNK_HOSTNAME:host},{transactionId:globalId}),{code:'SPLUNK_CONFIG'});
+  assert.equal(process.env.NODE_TLS_REJECT_UNAUTHORIZED,tls);
+  const f=fixture(undefined,server);
+  await f.flow.send(f.flow.prepare(await f.flow.analyze(input,globalId)));
+  assert.equal(f.calls.length,1);
+});
+
+test('Unverified rows cannot contribute to a partial TEST projection',async()=>{
+  const f=fixture();
+  const partial=JSON.stringify({results:[row,{index:'ace',step:'Request',_raw:'{"message":"Failure PRIVATE_OTHER"}'}]});
+  const handle=await f.flow.analyze(partial,globalId);
+  const result=await f.flow.send(f.flow.prepare(handle));
+  assert.match(result,/Ошибка шлюза/);
+  const data=JSON.parse(Buffer.from(JSON.parse(String(f.calls[0]!.body)).files[0].data,'base64').toString());
+  assert.deepEqual(data.timeline.map((e:{id:string})=>e.id),['splunk:1']);
+  assert.equal(data.details,undefined);
+  assert.doesNotMatch(JSON.stringify(data),/PRIVATE_OTHER|ACE_REQUEST/);
 });

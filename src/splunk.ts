@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { request as httpsRequest } from 'node:https';
+import { Readable } from 'node:stream';
 import { parseStructured } from './sanitization/structured-json.js';
 import { z } from 'zod';
 import { splunkSettings, type Config } from './config.js';
@@ -107,6 +110,31 @@ function transportError(error: unknown, bytes: number): ServiceError {
 const absolute = z.object({ from: z.string().datetime({ offset: true }), to: z.string().datetime({ offset: true }) })
   .refine(w => Date.parse(w.from) < Date.parse(w.to));
 
+// Node fetch has no per-request CA option. Keep this HTTPS trust store
+// private to the Splunk POST and stream through the existing bounded reader.
+function splunkTransport(fetcher:Fetch,url:string,caFile?:string):Fetch {
+  if (!caFile) return fetcher;
+  if (fetcher!==fetch || !url.startsWith('https:'))
+    throw new ServiceError('SPLUNK_CONFIG','Splunk CA requires native HTTPS transport',500);
+  let ca:Buffer;
+  try { ca=readFileSync(caFile); }
+  catch { throw new ServiceError('SPLUNK_CONFIG','Cannot read Splunk CA file',500); }
+  return async (_,init)=>new Promise<Response>((resolve,reject)=>{
+    const req=httpsRequest(url,{method:'POST',headers:Object.fromEntries(new Headers(init?.headers)),
+      agent:false,ca,rejectUnauthorized:true,signal:init?.signal ?? undefined},res=>{
+      const status=res.statusCode!;
+      if (status<200 || status>=300 || status===204 || status===205) {
+        res.destroy();
+        resolve(new Response(null,{status}));
+      } else {
+        resolve(new Response(Readable.toWeb(res) as ReadableStream<Uint8Array>,{status}));
+      }
+    });
+    req.on('error',reject);
+    req.end(String(init?.body));
+  });
+}
+
 export async function searchSplunk(config: Config, input: SplunkInput, fetcher: Fetch = fetch) {
   const settings = splunkSettings.safeParse(config);
   if (!settings.success) throw new ServiceError('SPLUNK_CONFIG', 'Missing or invalid Splunk configuration', 500);
@@ -124,7 +152,7 @@ export async function searchSplunk(config: Config, input: SplunkInput, fetcher: 
   let status: number | null = null;
   logger?.emit('info', 'SPLUNK_SEARCH_STARTED', metadata);
   try {
-    const text = await requestText(fetcher, 'Splunk', url, {
+    const text = await requestText(splunkTransport(fetcher,url,config.SPLUNK_CA_FILE), 'Splunk', url, {
       method: 'POST', headers: { authorization: `Bearer ${c.SPLUNK_TOKEN}`, 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ search, output_mode: 'json', exec_mode: 'oneshot', earliest_time, latest_time,
         max_count: String(c.SPLUNK_MAX_EVENTS + 1), count: String(c.SPLUNK_MAX_EVENTS + 1) }),

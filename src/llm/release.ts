@@ -11,7 +11,6 @@ export class LlmRelease {
   }
 
   static requireTest(config:Partial<Config>, policy:Policy) {
-    try { return readTestRelease(config,policy); }
-    catch { throw new ServiceError('LLM_RELEASE_PENDING','LLM security approval pending',503); }
+    return readTestRelease(config,policy);
   }
 }

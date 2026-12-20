@@ -138,7 +138,13 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
   if (!apic.length || current.context.dataAvailability.apiIdentity!=='OBSERVED' || missingErrorDetails) {
     let logs: LogEntry[];
     try { logs = await providers.apiConnectEvents(search); }
-    catch { throw new ServiceError('ANALYTICS_UNAVAILABLE','API Connect Analytics unavailable'); }
+    catch {
+      if (config.LLM_MODE!=='test' || !current.context.events.length)
+        throw new ServiceError('ANALYTICS_UNAVAILABLE','API Connect Analytics unavailable');
+      logs=[];
+      warnings.add('ANALYTICS_UNAVAILABLE');
+      warnings.add('CHAIN_INCOMPLETE');
+    }
     if (!rows.length && !logs.length)
       throw new ServiceError('TRANSACTION_NOT_FOUND','Transaction not found within the last 14 days',404);
     for (const log of logs) {
@@ -193,7 +199,7 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
   if (snapshot.context.events.some(e=>e.errorIndicators.length && e.detailAvailability!=='AVAILABLE')) {
     warnings.add('IDENTITY_WITHHELD');
     warnings.add('CHAIN_INCOMPLETE');
-    if (plan.swagger==='REQUIRED') throw blocked();
+    if (plan.swagger==='REQUIRED' && config.LLM_MODE!=='test') throw blocked();
   } else if (result.apiIdentity==='OBSERVED') {
     try {
       const identity = transactionApiIdentity(apiLogs,config);
@@ -213,7 +219,10 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
     }
   } else {
     warnings.add('API_IDENTITY_'+result.apiIdentity);
-    if (plan.swagger==='REQUIRED') throw unavailable();
+    if (plan.swagger==='REQUIRED') {
+      if (config.LLM_MODE!=='test') throw unavailable();
+      warnings.add('SWAGGER_UNAVAILABLE');
+    }
   }
   if (apiId!=='UNKNOWN') checkIdentity([apiId],snapshot,config,policy);
   const validation = await localValidation(snapshot,plan,spec,policy.limits).catch(()=>{throw failed();});
@@ -234,16 +243,21 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
   ].join('\n');
   if (config.LLM_MODE==='test') {
     warnings.delete('LLM_RELEASE_PENDING');
+    let stage='LLM_INVALID_CONFIGURATION';
     try {
       const flow=createPrivateAnalysis({server:config,policy,mapping},fetcher);
+      stage='LLM_EVIDENCE_UNVERIFIED';
       const handle=await flow.analyze(JSON.stringify({results:rows}),transactionId,spec);
-      const output=await flow.send(flow.prepare(handle));
+      stage='LLM_OUTBOUND_BLOCKED';
+      const request=flow.prepare(handle);
+      const output=await flow.send(request);
       analysis+='\n\n### Supplementary LLM recommendations (unverified hypotheses)\n'+output;
     } catch (error) {
       const code=error instanceof ServiceError && ['LLM_RELEASE_PENDING','LLM_RESPONSE_TOO_LARGE','LLM_FAILED'].includes(error.code)
         ? error.code : 'LLM_OUTBOUND_BLOCKED';
       warnings.add(code);
-      getLogger()?.emit('warn','DIAGNOSTIC',{module:'llm',functionName:'supplement',errorCode:code});
+      if (code==='LLM_OUTBOUND_BLOCKED')
+        getLogger()?.emit('warn','LLM_REQUEST_BLOCKED',{module:'llm',errorCode:stage});
     }
   }
   return {transactionId,apiId,analysis,sources:{splunk,apiConnect:analytics,

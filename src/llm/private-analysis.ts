@@ -79,8 +79,8 @@ export function createPrivateAnalysis(options:Options,fetcher:Fetch) {
   async function analyze(text:string,id:string,spec?:string):Promise<InternalAnalysisResult> {
     const permit=testMode ? LlmRelease.requireTest(server,policy) : undefined;
     try {
-      if (permit && (permit.apicIndex!==mapping.SPLUNK_INDEX_APIC ||
-          permit.aceIndex!==mapping.SPLUNK_INDEX_ACE || permit.endpoint!==url)) throw failure();
+      if (permit && (server.SPLUNK_INDEX_APIC!==mapping.SPLUNK_INDEX_APIC ||
+          server.SPLUNK_INDEX_ACE!==mapping.SPLUNK_INDEX_ACE || !permit.field || permit.endpoint!==url)) throw failure();
       const mode=permit?.field ?? false;
       const snapshot=normalizeInternal(text,id,mapping,policy.limits,permit ? [] : diagnostics.templates,mode);
       const analysis=analyzeTransaction(snapshot.view,diagnostics.rules);
@@ -100,8 +100,11 @@ export function createPrivateAnalysis(options:Options,fetcher:Fetch) {
         const ids=(s:InternalSnapshot)=>s.context.events.map(e=>e.id).join(',');
         if (ids(snapshot)!==ids(disclosure)) throw failure();
       }
-      if (permit && (!disclosure.context.events.length || disclosure.context.unverifiedEvents.length ||
-          disclosure.context.excludedEvents.length)) throw failure();
+      // WP6 projects confirmed events only. Restrict partial membership to
+      // technical timeline data and never promote an unverified row.
+      if (permit && !disclosure.context.events.length) throw failure();
+      if (permit && (disclosure.context.unverifiedEvents.length || disclosure.context.excludedEvents.length))
+        permit.disclosure=permissions.parse({});
       const tokens=[...currentApicTokens()];
       if (permit) {
         // Protect the credential separately when Authorization includes a scheme.
@@ -170,21 +173,38 @@ export function createPrivateAnalysis(options:Options,fetcher:Fetch) {
     if (!pending) throw failure();
     const {body,guard,refs,permit}=pending;
     const logger=getLogger();
+    const started=performance.now();
+    let status:number|undefined;
+    let reason='LLM_CONNECTOR_UNAVAILABLE';
     let tooLarge=false;
     try {
       if (permit) LlmRelease.requireTest(server,policy);
       else LlmRelease.requireApproval(fetcher,url);
+      if (permit) logger?.emit('info','LLM_REQUEST_STARTED',{module:'llm',method:'POST',url});
       const text=await requestText(fetcher,'LLM connector',url,{method:'POST',body,
         headers:{authorization:permit ? server.LLM_API_KEY : 'Bearer '+server.LLM_API_KEY,'content-type':'application/json'}},timeout,{
-        logResponseBody:false,maxResponseBytes:6*maximum+65536,oversizedCode:'LLM_RESPONSE_TOO_LARGE',
+        onResponse:value=>{status=value;},logResponseBody:false,maxResponseBytes:6*maximum+65536,oversizedCode:'LLM_RESPONSE_TOO_LARGE',
         sanitizeTransportError:err=>{
           tooLarge=err instanceof ServiceError && err.code==='LLM_RESPONSE_TOO_LARGE';
+          const cause=err instanceof Error ? err.cause ?? err : undefined;
+          const code=String((cause as NodeJS.ErrnoException|undefined)?.code ?? '');
+          if (status!==undefined && (status<200 || status>=300)) reason='LLM_HTTP_ERROR';
+          else if (err instanceof Error && /^(Timeout|Abort)Error$/.test(err.name) || /TIMEOUT|ETIMEDOUT/.test(code))
+            reason='LLM_TIMEOUT';
+          else if (/TLS|SSL|CERT|SELF_SIGNED|UNABLE_TO_VERIFY/.test(code)) reason='LLM_TLS_ERROR';
+          else if (code==='ENOTFOUND' || code==='EAI_AGAIN') reason='LLM_DNS_ERROR';
+          else if (code==='ECONNREFUSED') reason='LLM_CONNECTION_REFUSED';
           return failure('LLM_FAILED');
         },
       });
-      const envelope=response.parse(parseStructured(text,false,4,16));
+      reason='LLM_INVALID_ENVELOPE';
+      const payload=parseStructured(text,false,4,16);
+      if (payload && typeof payload==='object' && Object.hasOwn(payload,'error')) reason='LLM_CONNECTOR_ERROR';
+      const envelope=response.parse(payload);
       if (Buffer.byteLength(envelope.response)>maximum) { tooLarge=true; throw failure(); }
+      reason='LLM_INVALID_DIAGNOSTIC_JSON';
       const parsed=parseStructured(envelope.response,false,8,512);
+      reason='LLM_RESPONSE_REJECTED';
       const legacy=answer.safeParse(parsed);
       let output:string;
       if (!permit && legacy.success) {
@@ -194,14 +214,15 @@ export function createPrivateAnalysis(options:Options,fetcher:Fetch) {
         if (guard.containsProtected(output)) throw failure();
       } else output=protectAnalysis(parsed,refs,guard);
       if (Buffer.byteLength(output)>maximum) { tooLarge=true; throw failure(); }
-      logger?.emit('info','DIAGNOSTIC',{module:'llm',functionName:'validateResponse',status:'APPROVED'});
+      if (permit) logger?.emit('info','LLM_REQUEST_COMPLETED',{module:'llm',functionName:'validateResponse',
+        status,durationMs:performance.now()-started});
       return output;
     } catch (error) {
       if (tooLarge) logger?.emit('warn','LLM_RESPONSE_LIMIT',{errorCode:'LLM_RESPONSE_TOO_LARGE',limitBytes:maximum});
       const pendingRelease=error instanceof ServiceError && error.code==='LLM_RELEASE_PENDING';
-      logger?.emit('warn','DIAGNOSTIC',{module:'llm',functionName:'validateResponse',status:'BLOCKED',
-        errorCode:pendingRelease ? 'LLM_RELEASE_PENDING' : tooLarge ? 'LLM_RESPONSE_TOO_LARGE' : 'LLM_FAILED'});
       if (pendingRelease) throw error;
+      if (permit) logger?.emit('warn','LLM_REQUEST_FAILED',{module:'llm',status,
+        durationMs:performance.now()-started,errorCode:tooLarge?'LLM_RESPONSE_TOO_LARGE':reason});
       throw failure(tooLarge?'LLM_RESPONSE_TOO_LARGE':'LLM_FAILED');
     }
     finally { guard.clear(); refs.clear(); }
