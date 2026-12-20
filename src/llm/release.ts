@@ -10,11 +10,8 @@ export class LlmRelease {
     throw new ServiceError('LLM_RELEASE_PENDING','LLM security approval pending',503);
   }
 
-  static requireTest(config:Partial<Config>, id:string, policy:Policy, fingerprint?:string) {
-    try {
-      const permit=readTestRelease(config,id,policy);
-      if (fingerprint!==undefined && fingerprint!==permit.fingerprint) throw new Error();
-      return permit;
-    } catch { throw new ServiceError('LLM_RELEASE_PENDING','LLM security approval pending',503); }
+  static requireTest(config:Partial<Config>, policy:Policy) {
+    try { return readTestRelease(config,policy); }
+    catch { throw new ServiceError('LLM_RELEASE_PENDING','LLM security approval pending',503); }
   }
 }

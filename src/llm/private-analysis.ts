@@ -39,7 +39,7 @@ const response=z.strictObject({success:z.literal(true),response:z.string().min(1
 
 type Summary={analysis:AnalysisResult;validation:Pick<Validation,'status'|'limitation'|'findings'>;
   findings:readonly {findingCode:'ACCOUNT_IDENTIFIER_MISMATCH';result:'OBSERVED'}[]};
-type Permit={id:string;fingerprint:string;grant:ReturnType<typeof LlmRelease.requireTest>["grant"]};
+type Permit=ReturnType<typeof LlmRelease.requireTest>;
 type State={permit?:Permit;snapshot:InternalSnapshot;summary:Summary;validation:Validation;tokens:string[]};
 declare const internal:unique symbol, approved:unique symbol;
 export type InternalAnalysisResult={readonly [internal]:true};
@@ -77,13 +77,13 @@ export function createPrivateAnalysis(options:Options,fetcher:Fetch) {
   const requests=new WeakMap<ApprovedRequest,Pending>();
 
   async function analyze(text:string,id:string,spec?:string):Promise<InternalAnalysisResult> {
-    const permit=testMode ? {id,...LlmRelease.requireTest(server,id,policy)} : undefined;
+    const permit=testMode ? LlmRelease.requireTest(server,policy) : undefined;
     try {
-      if (permit && (permit.grant.apicIndex!==mapping.SPLUNK_INDEX_APIC ||
-          permit.grant.aceIndex!==mapping.SPLUNK_INDEX_ACE || permit.grant.endpoint!==url)) throw failure();
-      const mode=permit?.grant.field ?? false;
+      if (permit && (permit.apicIndex!==mapping.SPLUNK_INDEX_APIC ||
+          permit.aceIndex!==mapping.SPLUNK_INDEX_ACE || permit.endpoint!==url)) throw failure();
+      const mode=permit?.field ?? false;
       const snapshot=normalizeInternal(text,id,mapping,policy.limits,permit ? [] : diagnostics.templates,mode);
-      const analysis=analyzeTransaction(snapshot.view,permit ? permit.grant.rules : diagnostics.rules);
+      const analysis=analyzeTransaction(snapshot.view,diagnostics.rules);
       const validation=await localValidation(snapshot,analysis.analysisPlan,spec,policy.limits);
       const summary=immutable<Summary>({analysis,validation:{status:validation.status,
         limitation:validation.limitation,findings:validation.findings},
@@ -136,7 +136,7 @@ export function createPrivateAnalysis(options:Options,fetcher:Fetch) {
       const {snapshot,summary,validation,tokens,permit}=state;
       const pending=withDisclosure({policy,config:server,tokens,context:snapshot.context,evidence:snapshot.evidence},
         (safe,scan,retain)=>{
-          const docs=buildOutbound(safe,snapshot.view,summary.analysis,validation,!!summary.findings.length,policy,permit?.grant.disclosure ?? allow);
+          const docs=buildOutbound(safe,snapshot.view,summary.analysis,validation,!!summary.findings.length,policy,permit?.disclosure ?? allow);
           // Also pre-screen the fixed phrases for legacy connector replies.
           scan(JSON.stringify(recommendations));
           const body=checkWire(serializeRequest(docs,maximum),docs,scan,maximum);
@@ -172,7 +172,7 @@ export function createPrivateAnalysis(options:Options,fetcher:Fetch) {
     const logger=getLogger();
     let tooLarge=false;
     try {
-      if (permit) LlmRelease.requireTest(server,permit.id,policy,permit.fingerprint);
+      if (permit) LlmRelease.requireTest(server,policy);
       else LlmRelease.requireApproval(fetcher,url);
       const text=await requestText(fetcher,'LLM connector',url,{method:'POST',body,
         headers:{authorization:permit ? server.LLM_API_KEY : 'Bearer '+server.LLM_API_KEY,'content-type':'application/json'}},timeout,{
