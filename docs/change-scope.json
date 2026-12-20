@@ -4,41 +4,31 @@
   "workPackage": "LLM-POC",
   "taskStatus": "ACTIVE",
   "developmentState": "ACTIVE",
-  "baseCommit": "244ce71300e30f9b28390ef4046d710745f4de36",
+  "baseCommit": "72df231dca0de0e5edc593d3ee1fe9f7182751f8",
   "authorizedPaths": [
-    "src/config.ts",
-    "src/analyzer.ts",
-    "src/splunk-first.ts",
+    "src/llm/swagger-context.ts",
     "src/llm/private-analysis.ts",
-    "src/llm/release.ts",
+    "src/llm/context-builder.ts",
     "src/llm/outbound-security-gate.ts",
-    "src/llm/test-release-config.ts",
-    ".env.example",
-    "deploy/openshift/configmap.yaml",
-    "test/vertex-poc.test.ts",
-    "docs/vertex-poc.md",
-    "src/logger.ts",
-    "src/splunk.ts"
+    "test/swagger-context.test.ts",
+    "src/config.ts",
+    "src/splunk-first.ts",
+    "src/logger.ts"
   ],
   "intendedScope": [
-    "LLM-POC-001 simplification on Windows, Linux and OpenShift. Obtain independent owner confirmation of this policy SHA before implementation.",
-    "CR-LLM-003 supersedes the earlier exceptions for this scope. Limit src/config.ts (TOKEN and ANALYTICS) to PoC activation settings and optional SPLUNK_CA_FILE. Use a Splunk-only trust configuration in src/splunk.ts.",
-    "Limit src/logger.ts (LOGGING) to registering LLM_REQUEST_STARTED, LLM_REQUEST_COMPLETED, LLM_REQUEST_FAILED and LLM_REQUEST_BLOCKED.",
-    "Limit src/splunk-first.ts (WP7) to the private WP6 hook, safe failure diagnostics and TEST analysis of available confirmed evidence despite missing API identity or an incomplete chain.",
-    "Simplify TEST gating, update .env.example and startup instructions, and adapt synthetic tests for the approved NODE_ENV-independent behavior. No additional approval mechanisms."
+    "CR-LLM-004 only. Confirm policy SHA independently before implementing Swagger Context Extraction for LLM in the first five listed paths.",
+    "Implement pure extractSwaggerContext, integration with the private WP6 context builder, validation of the sanitized second attachment and focused synthetic tests.",
+    "CR-LLM-003 exceptions cover historical baseline differences only. Verify src/config.ts, src/splunk-first.ts and src/logger.ts remain identical to baseCommit."
   ],
   "prohibitedChanges": [
-    "No production or legacy LLM release, live corporate calls, real data transfer, secrets in Git, TLS bypass, redirects, retries or streaming generation.",
-    "No default disclosure expansion, standard policy changes, parallel sanitization, weakened checks or assertions, duplicate upstream retrieval, REST contract changes or unrelated work.",
-    "No frozen changes beyond the listed exceptions. Owner authorizes commit and push to feature/splunk-first-analysis only. No merge or deployment."
+    "No new edits to frozen files, original specifications, deterministic analysis, transaction log handling, retrieval logic, configuration, permissions, feature flags or security gates.",
+    "No disclosure expansion, full document fallback, external reference fetching, live calls, weakened assertions, unrelated work, merge or deployment."
   ],
   "acceptanceCriteria": [
-    "Keep WP7 deterministic results and both transaction ID modes. Disabled mode preserves LLM_RELEASE_PENDING and zero calls. Blocked or failed TEST calls retain findings with safe warnings.",
-    "Disabled by default. LLM_MODE=test with valid connector settings activates the private flow independently of NODE_ENV without runtime approval steps. Retain operator-controlled TEST credentials and egress, mandatory sanitization, disclosure policy, single-use capability, masking and response protection.",
-    "Exact configured HTTPS POST, unchanged Authorization, two sanitized UTF-8 Base64 text/plain attachments, canonical wire validation, independent timeout and bounded transport. Enforce configured generated UTF-8 limit up to 2097152 bytes.",
-    "Validate Vertex envelope, structured diagnostic content, evidence references and protected values. Log only safe metadata. Provide short startup instructions limited to required settings, command and example POST /api/analyze.",
-    "Verify disabled zero calls, authorized TEST without release files, portability and complete synthetic APIC to ACE to backend flow. Preserve WP6 and WP7 regressions and report actual platform coverage. No claim of live or security approval.",
-    "Missing identity or partial chain alone must not prevent TEST recommendations from confirmed safe evidence. Include validated model output in analysis. Log actual safe failure reasons and all four lifecycle events. Verify Splunk CA isolation and retain Vertex certificate and hostname verification."
+    "Use confirmed HTTP 400 or 422 only. Select one method and exact or unambiguous parameterized path in Swagger 2.0 or OpenAPI 3.x. Preserve applicable parameters, request, error and default responses, descriptions and constraints in a fresh object.",
+    "Resolve only required local references transitively with safe cycle handling. Exclude unrelated data, security, vendor and transport metadata by structural role. Preserve similarly named business properties.",
+    "Keep the complete original for deterministic analysis. Apply existing sanitization, disclosure policy and outbound checks to the LLM projection. On extraction failure omit contract context, log a safe warning and continue without new HTTP errors.",
+    "Cover task sections 1-10 with unit and integration tests. Report before and after examples, validation, changes and limitations."
   ],
   "requiredValidation": [
     "npm run typecheck",
@@ -46,10 +36,11 @@
     "npm test",
     "node --test scripts/check-change-scope.test.mjs",
     "git diff --check",
-    "Verify frozen revisions and run trusted checker from 86cf0bb427428ee1227ec0d3bd7af75ffff82379 with owner-pinned policy before implementation, after each correction and at completion"
+    "Verify frozen revisions and run trusted checker from 86cf0bb427428ee1227ec0d3bd7af75ffff82379 with owner-pinned policy before implementation, after each correction and at completion",
+    "Run focused Swagger tests and available project lint checks. Verify no changes to the three CR-LLM-003 paths with git diff --exit-code against baseCommit."
   ],
   "maxCorrectionCycles": 3,
-  "ownerApprovalReference": "OWNER:LLM-POC-001:Owner approved CR-LLM-003 for Simplify WP7 for end-to-end PoC testing on 244ce71300e30f9b28390ef4046d710745f4de36 including scope update, commit and push. Confirm policy SHA separately.",
+  "ownerApprovalReference": "OWNER:LLM-POC-001:Owner approved CR-LLM-003 and CR-LLM-004 for WP7 Swagger Context Extraction for LLM at 72df231dca0de0e5edc593d3ee1fe9f7182751f8. Confirm policy SHA separately.",
   "approvedExceptions": [
     {
       "changeRequestId": "CR-LLM-003",
