@@ -74,7 +74,9 @@ export function checkWire(body:unknown,expected:Documents,scan:(text:string,stru
   if (spec.available && spec.constraints) scan(JSON.stringify(spec.constraints));
   const ids=new Set(data.timeline.map(e=>e.id));
   const refs=new Set(data.evidence.map(e=>e.ref));
-  if (ids.size!==data.timeline.length || refs.size!==data.evidence.length ||
+  if ((spec.available && !data.timeline.some(e=>e.source==='APIC' && e.step==='APIC_TRANSACTION' &&
+      e.certainty==='CONFIRMED' && (e.status===400 || e.status===422))) ||
+      ids.size!==data.timeline.length || refs.size!==data.evidence.length ||
       data.details?.some(d=>!ids.has(d.event)) ||
       data.evidence.some(e=>!ids.has(e.event)) || data.conclusions.some(d=>!refs.delete(d.ref)) || refs.size ||
       (data.discovery==='INCOMPLETE' && (data.evidence.length || data.details?.length || data.findings.length || data.validation || spec.available)))

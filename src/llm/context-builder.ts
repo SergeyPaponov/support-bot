@@ -50,8 +50,24 @@ export const specSchema=z.union([z.strictObject({available:z.literal(false)}), z
 })]);
 export type Documents = [z.infer<typeof dataSchema>,z.infer<typeof specSchema>];
 
+type Contract={context:Record<string,unknown>;typePath:string};
+function requestStructure({context,typePath}:Contract):Validation['structure'] {
+  let schema:unknown=context;
+  for (const segment of typePath.split('/').slice(2,-1)) {
+    const key=segment.replaceAll('~1','/').replaceAll('~0','~');
+    if (Array.isArray(schema)) schema=schema[Number(key)];
+    else if (record(schema) && Object.hasOwn(schema,key)) schema=schema[key];
+    else return;
+  }
+  if (!record(schema) || (schema.type!=='object' && schema.type!=='array')) return;
+  return {version:context.swagger==='2.0'?'SWAGGER_2':'OPENAPI_3',type:schema.type,typePath,
+    properties:record(schema.properties)?schema.properties:{},
+    required:Array.isArray(schema.required)?schema.required.filter((v):v is string=>typeof v==='string'):[]};
+}
+
 export function buildOutbound(safe:SanitizedTransactionContext, internal:InternalView, result:AnalysisResult,
-  validation:Validation,mismatch:boolean,policy:Policy,allow:z.infer<typeof permissions>):Documents {
+  validation:Pick<Validation,'status'|'findings'>,contract:Contract|undefined,
+  mismatch:boolean,policy:Policy,allow:z.infer<typeof permissions>):Documents {
   const incomplete=safe.sanitizationReport.detailsWithheld;
   const data:z.infer<typeof dataSchema>={
     transaction:safe.transactionRef,discovery:safe.sanitizationReport.discovery,
@@ -111,7 +127,7 @@ export function buildOutbound(safe:SanitizedTransactionContext, internal:Interna
   }
   if (incomplete || !allow.mismatch || !allow.validation) limits.add('FINDINGS_WITHHELD');
   let spec:Documents[1]={available:false};
-  const s=validation.structure;
+  const s=contract && requestStructure(contract);
   const permitted=(path:string)=>{
     const rule=ruleFor(policy,path);
     return rule?.action==='allow' && !rule.values;

@@ -1,3 +1,4 @@
+import { extractSwaggerContext } from './swagger-context.js';
 import { LlmRelease } from './release.js';
 import { z } from 'zod';
 import { configuredSecrets, type Config } from '../config.js';
@@ -40,7 +41,32 @@ const response=z.strictObject({success:z.literal(true),response:z.string().min(1
 type Summary={analysis:AnalysisResult;validation:Pick<Validation,'status'|'limitation'|'findings'>;
   findings:readonly {findingCode:'ACCOUNT_IDENTIFIER_MISMATCH';result:'OBSERVED'}[]};
 type Permit=ReturnType<typeof LlmRelease.requireTest>;
-type State={permit?:Permit;snapshot:InternalSnapshot;summary:Summary;validation:Validation;tokens:string[]};
+function contractForLLM(snapshot:InternalSnapshot,text:string|undefined,limits:Policy['limits'],validation:Validation) {
+  const apic=snapshot.context.apicTransactions;
+  const event=apic.length===1?snapshot.context.timeline.find(e=>e.id===apic[0]!.eventId):undefined;
+  if (!event || event.statusCertainty!=='CONFIRMED' || (event.httpStatus!==400 && event.httpStatus!==422)) return;
+  const warn=(errorCode:string)=>{
+    getLogger()?.emit('warn','DIAGNOSTIC',{module:'llm',functionName:'extractSwaggerContext',errorCode});
+    return undefined;
+  };
+  if (!text) return warn('SWAGGER_DOCUMENT_MISSING');
+  try {
+    if (Buffer.byteLength(text)>128000) return warn('SWAGGER_DOCUMENT_TOO_LARGE');
+    const doc=snapshot.evidence.parsed(event.id)[0];
+    const m=apic[0]!.metadata;
+    const method=m?.request_method ?? m?.http_method ?? doc?.method;
+    const path=doc?.operation_path ?? doc?.uri_path;
+    if (typeof method!=='string' || typeof path!=='string') return warn('SWAGGER_OPERATION_UNRESOLVED');
+    const context=extractSwaggerContext(parseStructured(text,false,limits.maxDepth,limits.maxNodes),
+      {method,path,statusCode:event.httpStatus});
+    if (!context) return warn('SWAGGER_CONTEXT_UNRESOLVED');
+    // Preserve WP6 provenance. Extraction alone cannot authorize a new schema pointer.
+    if (!validation.structure) return warn('SWAGGER_STRUCTURE_UNVERIFIED');
+    return {context,typePath:validation.structure.typePath};
+  } catch { return warn('SWAGGER_EXTRACTION_FAILED'); }
+}
+
+type State={permit?:Permit;snapshot:InternalSnapshot;summary:Summary;contract:ReturnType<typeof contractForLLM>;tokens:string[]};
 declare const internal:unique symbol, approved:unique symbol;
 export type InternalAnalysisResult={readonly [internal]:true};
 export type ApprovedRequest={readonly [approved]:true};
@@ -117,7 +143,7 @@ export function createPrivateAnalysis(options:Options,fetcher:Fetch) {
           }
         }
       }
-      sessions.set(handle,{permit,snapshot:disclosure,summary,validation,tokens});
+      sessions.set(handle,{permit,snapshot:disclosure,summary,contract:contractForLLM(snapshot,spec,policy.limits,validation),tokens});
       return handle;
     } catch { throw failure('INTERNAL_ANALYSIS_BLOCKED'); }
   }
@@ -136,10 +162,10 @@ export function createPrivateAnalysis(options:Options,fetcher:Fetch) {
     let guard:Registry|undefined;
     try {
       if (!state) throw failure();
-      const {snapshot,summary,validation,tokens,permit}=state;
+      const {snapshot,summary,contract,tokens,permit}=state;
       const pending=withDisclosure({policy,config:server,tokens,context:snapshot.context,evidence:snapshot.evidence},
         (safe,scan,retain)=>{
-          const docs=buildOutbound(safe,snapshot.view,summary.analysis,validation,!!summary.findings.length,policy,permit?.disclosure ?? allow);
+          const docs=buildOutbound(safe,snapshot.view,summary.analysis,summary.validation,contract,!!summary.findings.length,policy,permit?.disclosure ?? allow);
           // Also pre-screen the fixed phrases for legacy connector replies.
           scan(JSON.stringify(recommendations));
           const body=checkWire(serializeRequest(docs,maximum),docs,scan,maximum);
