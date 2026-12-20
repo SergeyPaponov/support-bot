@@ -4,7 +4,7 @@
   "workPackage": "LLM-POC",
   "taskStatus": "ACTIVE",
   "developmentState": "ACTIVE",
-  "baseCommit": "f9ca1326f7938e10415db3fdea118d1cc771359b",
+  "baseCommit": "244ce71300e30f9b28390ef4046d710745f4de36",
   "authorizedPaths": [
     "src/config.ts",
     "src/analyzer.ts",
@@ -16,25 +16,29 @@
     ".env.example",
     "deploy/openshift/configmap.yaml",
     "test/vertex-poc.test.ts",
-    "docs/vertex-poc.md"
+    "docs/vertex-poc.md",
+    "src/logger.ts",
+    "src/splunk.ts"
   ],
   "intendedScope": [
     "LLM-POC-001 simplification on Windows, Linux and OpenShift. Obtain independent owner confirmation of this policy SHA before implementation.",
-    "CR-LLM-001 covers only LLM configuration, removing mandatory release files and supporting either response size unit. Preserve TOKEN and ANALYTICS behavior.",
-    "CR-LLM-002 only adds the private WP6 hook after local deterministic analysis and validation, with separate recommendations or safe warnings in the existing response.",
-    "Simplify the TEST release, examples, startup instructions and synthetic tests. Replace obsolete file, hash and revision expectations with checks for independent TEST controls. Preserve all other protections."
+    "CR-LLM-003 supersedes the earlier exceptions for this scope. Limit src/config.ts (TOKEN and ANALYTICS) to PoC activation settings and optional SPLUNK_CA_FILE. Use a Splunk-only trust configuration in src/splunk.ts.",
+    "Limit src/logger.ts (LOGGING) to registering LLM_REQUEST_STARTED, LLM_REQUEST_COMPLETED, LLM_REQUEST_FAILED and LLM_REQUEST_BLOCKED.",
+    "Limit src/splunk-first.ts (WP7) to the private WP6 hook, safe failure diagnostics and TEST analysis of available confirmed evidence despite missing API identity or an incomplete chain.",
+    "Simplify TEST gating, update .env.example and startup instructions, and adapt synthetic tests for the approved NODE_ENV-independent behavior. No additional approval mechanisms."
   ],
   "prohibitedChanges": [
     "No production or legacy LLM release, live corporate calls, real data transfer, secrets in Git, TLS bypass, redirects, retries or streaming generation.",
     "No default disclosure expansion, standard policy changes, parallel sanitization, weakened checks or assertions, duplicate upstream retrieval, REST contract changes or unrelated work.",
-    "No frozen changes beyond the three existing exceptions. Owner authorizes commit and push to feature/splunk-first-analysis only. No merge or deployment."
+    "No frozen changes beyond the listed exceptions. Owner authorizes commit and push to feature/splunk-first-analysis only. No merge or deployment."
   ],
   "acceptanceCriteria": [
     "Keep WP7 deterministic results and both transaction ID modes. Disabled mode preserves LLM_RELEASE_PENDING and zero calls. Blocked or failed TEST calls retain findings with safe warnings.",
-    "Disable by default. Remove identity.json, release.json, per-transaction hashes, revision checks and Linux-specific paths. Require independently authorized TEST configuration, scoped credentials and operator-controlled network access. Mode alone cannot approve transfer. Preserve the single-use WP6 capability, existing sanitization and DATA_POLICY_FILE.",
+    "Disabled by default. LLM_MODE=test with valid connector settings activates the private flow independently of NODE_ENV without runtime approval steps. Retain operator-controlled TEST credentials and egress, mandatory sanitization, disclosure policy, single-use capability, masking and response protection.",
     "Exact configured HTTPS POST, unchanged Authorization, two sanitized UTF-8 Base64 text/plain attachments, canonical wire validation, independent timeout and bounded transport. Enforce configured generated UTF-8 limit up to 2097152 bytes.",
     "Validate Vertex envelope, structured diagnostic content, evidence references and protected values. Log only safe metadata. Provide short startup instructions limited to required settings, command and example POST /api/analyze.",
-    "Verify disabled zero calls, authorized TEST without release files, portability and complete synthetic APIC to ACE to backend flow. Preserve WP6 and WP7 regressions and report actual platform coverage. No claim of live or security approval."
+    "Verify disabled zero calls, authorized TEST without release files, portability and complete synthetic APIC to ACE to backend flow. Preserve WP6 and WP7 regressions and report actual platform coverage. No claim of live or security approval.",
+    "Missing identity or partial chain alone must not prevent TEST recommendations from confirmed safe evidence. Include validated model output in analysis. Log actual safe failure reasons and all four lifecycle events. Verify Splunk CA isolation and retain Vertex certificate and hostname verification."
   ],
   "requiredValidation": [
     "npm run typecheck",
@@ -45,25 +49,31 @@
     "Verify frozen revisions and run trusted checker from 86cf0bb427428ee1227ec0d3bd7af75ffff82379 with owner-pinned policy before implementation, after each correction and at completion"
   ],
   "maxCorrectionCycles": 3,
-  "ownerApprovalReference": "OWNER:LLM-POC-001:Simplify the existing LLM-POC-001 implementation at f9ca1326f7938e10415db3fdea118d1cc771359b, use existing scope and exceptions, commit and push. Independent SHA confirmation required.",
+  "ownerApprovalReference": "OWNER:LLM-POC-001:Owner approved CR-LLM-003 for Simplify WP7 for end-to-end PoC testing on 244ce71300e30f9b28390ef4046d710745f4de36 including scope update, commit and push. Confirm policy SHA separately.",
   "approvedExceptions": [
     {
-      "changeRequestId": "CR-LLM-001",
+      "changeRequestId": "CR-LLM-003",
       "componentId": "TOKEN",
       "path": "src/config.ts",
-      "approvalReference": "OWNER:CR-LLM-001:LLM-POC-001 section 2 scope approval 7a87e530-4b1e-47d1-a3a6-638d93cc6bcd for TOKEN"
+      "approvalReference": "OWNER:CR-LLM-003:Approved Simplified PoC scope for TOKEN at src/config.ts on 244ce71300e30f9b28390ef4046d710745f4de36"
     },
     {
-      "changeRequestId": "CR-LLM-001",
+      "changeRequestId": "CR-LLM-003",
       "componentId": "ANALYTICS",
       "path": "src/config.ts",
-      "approvalReference": "OWNER:CR-LLM-001:LLM-POC-001 section 2 scope approval 7a87e530-4b1e-47d1-a3a6-638d93cc6bcd for ANALYTICS"
+      "approvalReference": "OWNER:CR-LLM-003:Approved Simplified PoC scope for ANALYTICS at src/config.ts on 244ce71300e30f9b28390ef4046d710745f4de36"
     },
     {
-      "changeRequestId": "CR-LLM-002",
+      "changeRequestId": "CR-LLM-003",
       "componentId": "WP7",
       "path": "src/splunk-first.ts",
-      "approvalReference": "OWNER:CR-LLM-002:LLM-POC-001 section 2 scope approval 7a87e530-4b1e-47d1-a3a6-638d93cc6bcd for WP7"
+      "approvalReference": "OWNER:CR-LLM-003:Approved Simplified PoC scope for WP7 at src/splunk-first.ts on 244ce71300e30f9b28390ef4046d710745f4de36"
+    },
+    {
+      "changeRequestId": "CR-LLM-003",
+      "componentId": "LOGGING",
+      "path": "src/logger.ts",
+      "approvalReference": "OWNER:CR-LLM-003:Approved Simplified PoC scope for LOGGING at src/logger.ts on 244ce71300e30f9b28390ef4046d710745f4de36"
     }
   ]
 }
