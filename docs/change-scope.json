@@ -4,31 +4,27 @@
   "workPackage": "LLM-POC",
   "taskStatus": "ACTIVE",
   "developmentState": "ACTIVE",
-  "baseCommit": "72df231dca0de0e5edc593d3ee1fe9f7182751f8",
+  "baseCommit": "a837936b77bc373d1de53baf3a434844890a54f8",
   "authorizedPaths": [
-    "src/llm/swagger-context.ts",
-    "src/llm/private-analysis.ts",
-    "src/llm/context-builder.ts",
-    "src/llm/outbound-security-gate.ts",
-    "test/swagger-context.test.ts",
-    "src/config.ts",
     "src/splunk-first.ts",
+    "test/wp7.test.ts",
+    "src/config.ts",
     "src/logger.ts"
   ],
   "intendedScope": [
-    "CR-LLM-004 only. Confirm policy SHA independently before implementing Swagger Context Extraction for LLM in the first five listed paths.",
-    "Implement pure extractSwaggerContext, integration with the private WP6 context builder, validation of the sanitized second attachment and focused synthetic tests.",
-    "CR-LLM-003 exceptions cover historical baseline differences only. Verify src/config.ts, src/splunk-first.ts and src/logger.ts remain identical to baseCommit."
+    "CR-LLM-005 only. Confirm the policy SHA independently before implementation. Only src/splunk-first.ts and test/wp7.test.ts may change.",
+    "Remove checkIdentity and its calls and unused dependencies. Keep original evidence for deterministic analysis. Limit sensitive-value checks to disclosure and forwarding boundaries.",
+    "CR-LLM-003 covers historical drift only. Keep src/config.ts and src/logger.ts identical to baseCommit."
   ],
   "prohibitedChanges": [
-    "No new edits to frozen files, original specifications, deterministic analysis, transaction log handling, retrieval logic, configuration, permissions, feature flags or security gates.",
-    "No disclosure expansion, full document fallback, external reference fetching, live calls, weakened assertions, unrelated work, merge or deployment."
+    "No unrelated changes, new layers, flags, approval mechanisms, disclosure expansion, weakened security assertions, live calls, merge or deployment.",
+    "Preserve WP6 sanitization, outbound validation, response protection, secret masking and accepted baseline revisions."
   ],
   "acceptanceCriteria": [
-    "Use confirmed HTTP 400 or 422 only. Select one method and exact or unambiguous parameterized path in Swagger 2.0 or OpenAPI 3.x. Preserve applicable parameters, request, error and default responses, descriptions and constraints in a fresh object.",
-    "Resolve only required local references transitively with safe cycle handling. Exclude unrelated data, security, vendor and transport metadata by structural role. Preserve similarly named business properties.",
-    "Keep the complete original for deterministic analysis. Apply existing sanitization, disclosure policy and outbound checks to the LLM projection. On extraction failure omit contract context, log a safe warning and continue without new HTTP errors.",
-    "Cover task sections 1-10 with unit and integration tests. Report before and after examples, validation, changes and limitations."
+    "Preserve legitimate API identity resolution and Swagger retrieval. Never forward unverified selectors or resolved identifiers to Management.",
+    "Return UNKNOWN with a warning when REST identity disclosure is unverified. Incomplete chains or unresolved identities alone must not block PoC analysis.",
+    "Replace generic handling in the affected flow with safe stage-specific diagnostics without secrets or raw evidence.",
+    "Update only affected WP7 rejection expectations to assert continued analysis, UNKNOWN, warnings and no unsafe forwarding or disclosure. Retain legitimate identity coverage."
   ],
   "requiredValidation": [
     "npm run typecheck",
@@ -36,11 +32,10 @@
     "npm test",
     "node --test scripts/check-change-scope.test.mjs",
     "git diff --check",
-    "Verify frozen revisions and run trusted checker from 86cf0bb427428ee1227ec0d3bd7af75ffff82379 with owner-pinned policy before implementation, after each correction and at completion",
-    "Run focused Swagger tests and available project lint checks. Verify no changes to the three CR-LLM-003 paths with git diff --exit-code against baseCommit."
+    "Run the trusted checker from 86cf0bb427428ee1227ec0d3bd7af75ffff82379 with the owner-confirmed policy before implementation, after corrections and at completion. Verify git diff --exit-code against baseCommit for src/config.ts and src/logger.ts."
   ],
   "maxCorrectionCycles": 3,
-  "ownerApprovalReference": "OWNER:LLM-POC-001:Owner approved CR-LLM-003 and CR-LLM-004 for WP7 Swagger Context Extraction for LLM at 72df231dca0de0e5edc593d3ee1fe9f7182751f8. Confirm policy SHA separately.",
+  "ownerApprovalReference": "OWNER:LLM-POC-001:Owner approved CR-LLM-005 including WP7 test expectation changes preserving security guarantees and a separate policy commit. Confirm policy SHA before implementation.",
   "approvedExceptions": [
     {
       "changeRequestId": "CR-LLM-003",
@@ -56,15 +51,21 @@
     },
     {
       "changeRequestId": "CR-LLM-003",
-      "componentId": "WP7",
-      "path": "src/splunk-first.ts",
-      "approvalReference": "OWNER:CR-LLM-003:Approved Simplified PoC scope for WP7 at src/splunk-first.ts on 244ce71300e30f9b28390ef4046d710745f4de36"
-    },
-    {
-      "changeRequestId": "CR-LLM-003",
       "componentId": "LOGGING",
       "path": "src/logger.ts",
       "approvalReference": "OWNER:CR-LLM-003:Approved Simplified PoC scope for LOGGING at src/logger.ts on 244ce71300e30f9b28390ef4046d710745f4de36"
+    },
+    {
+      "changeRequestId": "CR-LLM-005",
+      "componentId": "WP7",
+      "path": "src/splunk-first.ts",
+      "approvalReference": "OWNER:CR-LLM-005:Approved WP7 internal PoC analysis simplification and corresponding secure test expectations at src/splunk-first.ts on a837936b77bc373d1de53baf3a434844890a54f8"
+    },
+    {
+      "changeRequestId": "CR-LLM-005",
+      "componentId": "WP7",
+      "path": "test/wp7.test.ts",
+      "approvalReference": "OWNER:CR-LLM-005:Approved WP7 internal PoC analysis simplification and corresponding secure test expectations at test/wp7.test.ts on a837936b77bc373d1de53baf3a434844890a54f8"
     }
   ]
 }
