@@ -1,41 +1,47 @@
 {
   "schemaVersion": 1,
-  "taskId": "LLM-POC-001",
-  "workPackage": "LLM-POC",
+  "taskId": "CR-LLM-006",
+  "workPackage": "WP7.1",
   "taskStatus": "ACTIVE",
   "developmentState": "ACTIVE",
-  "baseCommit": "a837936b77bc373d1de53baf3a434844890a54f8",
+  "baseCommit": "75377685a44e93d4d1bb6250d48f6687f91629a4",
   "authorizedPaths": [
-    "src/splunk-first.ts",
-    "test/wp7.test.ts",
+    "src/sanitization/protected-values.ts",
+    "src/sanitization/transaction-policy.ts",
+    "src/llm/private-analysis.ts",
+    "test/credential-discovery.test.ts",
     "src/config.ts",
-    "src/logger.ts"
+    "src/logger.ts",
+    "src/splunk-first.ts",
+    "test/wp7.test.ts"
   ],
   "intendedScope": [
-    "CR-LLM-005 only. Confirm the policy SHA independently before implementation. Only src/splunk-first.ts and test/wp7.test.ts may change.",
-    "Remove checkIdentity and its calls and unused dependencies. Keep original evidence for deterministic analysis. Limit sensitive-value checks to disclosure and forwarding boundaries.",
-    "CR-LLM-003 covers historical drift only. Keep src/config.ts and src/logger.ts identical to baseCommit."
+    "Only the first four paths may change. Use AGENTS.md and the trusted checker directly pending GOV-003. Confirm the policy SHA separately before implementation.",
+    "Fix Registry.discover and propagate existing authentication context through transaction-policy. Limit private-analysis changes to safe diagnostics. Add synthetic security and mock connector regressions.",
+    "CR-LLM-003 and CR-LLM-005 cover historical differences only. All exception paths must remain identical to baseCommit."
   ],
   "prohibitedChanges": [
-    "No unrelated changes, new layers, flags, approval mechanisms, disclosure expansion, weakened security assertions, live calls, merge or deployment.",
-    "Preserve WP6 sanitization, outbound validation, response protection, secret masking and accepted baseline revisions."
+    "No minimum credential length, word exclusions, envelope-specific bypasses, disclosure expansion or weaker assertions. No raw or encoded secrets or surrounding text in logs.",
+    "No new dependencies, frameworks, gates, live requests, REST or connector changes. Preserve TLS, token management, deterministic analysis, correlation, Swagger, release and logging architecture.",
+    "No governance, backlog or unrelated edits during implementation. No merge or deployment."
   ],
   "acceptanceCriteria": [
-    "Preserve legitimate API identity resolution and Swagger retrieval. Never forward unverified selectors or resolved identifiers to Management.",
-    "Return UNKNOWN with a warning when REST identity disclosure is unverified. Incomplete chains or unresolved identities alone must not block PoC analysis.",
-    "Replace generic handling in the affected flow with safe stage-specific diagnostics without secrets or raw evidence.",
-    "Update only affected WP7 rejection expectations to assert continued analysis, UNKNOWN, warnings and no unsafe forwarding or disclosure. Retain legitimate identity coverage."
+    "Reproduce Bearer in blocking static recommendations. Ignore the four owner-specified natural-language examples while retaining contextual Basic and Bearer protection in HTTP, JSON, XML, serialized headers and text logs.",
+    "Keep short credentials, configured secrets, provider tokens and supported encodings protected. Preserve Registry.search substring checks, outbound envelope, decoded attachments, diagnostics, Swagger and response protection.",
+    "Demonstrate sanitized mock connector invocation and successful response. Actual disclosure must fail before transport. Use existing debug logging for bounded discovery and rejection reasons without sensitive data."
   ],
   "requiredValidation": [
     "npm run typecheck",
     "npm run build",
     "npm test",
+    "node --import tsx --test test/credential-discovery.test.ts",
+    "npm run lint --if-present",
     "node --test scripts/check-change-scope.test.mjs",
     "git diff --check",
-    "Run the trusted checker from 86cf0bb427428ee1227ec0d3bd7af75ffff82379 with the owner-confirmed policy before implementation, after corrections and at completion. Verify git diff --exit-code against baseCommit for src/config.ts and src/logger.ts."
+    "Use checker 86cf0bb427428ee1227ec0d3bd7af75ffff82379 with the owner-confirmed policy before implementation, after each correction and at completion. Compare every historical exception path with baseCommit using git diff --exit-code."
   ],
   "maxCorrectionCycles": 3,
-  "ownerApprovalReference": "OWNER:LLM-POC-001:Owner approved CR-LLM-005 including WP7 test expectation changes preserving security guarantees and a separate policy commit. Confirm policy SHA before implementation.",
+  "ownerApprovalReference": "OWNER:CR-LLM-006:Owner approved WP7.1 credential discovery scope, separate backlog work and policy commits with push on 75377685a44e93d4d1bb6250d48f6687f91629a4.",
   "approvedExceptions": [
     {
       "changeRequestId": "CR-LLM-003",
