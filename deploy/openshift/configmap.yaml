@@ -5,11 +5,15 @@ metadata:
   labels:
     app.kubernetes.io/name: support-bot
 data:
+  APP_ENV: "prod"
   HOST: "0.0.0.0"
   PORT: "3000"
   SPLUNK_HOSTNAME: "https://splunk.example.com:8089"
   SPLUNK_INDEX_APIC: "example_apic"
   SPLUNK_INDEX_ACE: "example_ace"
+  SPLUNK_MAX_EVENTS: "200"
+  SPLUNK_MAX_RESPONSE_BYTES: "5242880"
+  APIC_PAGE_SIZE: "100"
   APIC_PLATFORM_URL: "https://apic-platform.example.com"
   APIC_ANALYTICS_SERVICE: "analytics-service-name-or-id"
   APIC_ORG: "provider-org-name-or-id"
@@ -19,7 +23,9 @@ data:
   APIC_TOKEN_URL: "https://apic-platform.example.com/api/token"
   APIC_TOKEN_TTL_SECONDS: "28800"
   APIC_TOKEN_EXPIRY_BUFFER_SECONDS: "300"
-  LLM_URL: "https://aiplatform.connector.local/api/connectors/example-id"
+  # Authorized TEST only. Set APP_ENV=test, LLM_MODE=test and supply the Secret.
+  # LLM_URL: "https://vertex.example.org/route/connector"
+  # LLM_ALLOWED_URL: "https://vertex.example.org/route/connector"
   UPSTREAM_TIMEOUT_MS: "20000"
   MAX_CONCURRENT_ANALYSES: "4"
   SHUTDOWN_TIMEOUT_MS: "90000"

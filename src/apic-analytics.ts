@@ -23,7 +23,7 @@ export async function getApiConnectEvents(config: Config, input: AnalyticsSearch
   url.searchParams.set(config.APIC_TRANSACTION_FIELD, `equals:${input.transactionId}`);
   url.searchParams.set('start', input.from);
   url.searchParams.set('end', input.to);
-  url.searchParams.set('limit', '100');
+  url.searchParams.set('limit', String(config.APIC_PAGE_SIZE));
   const entries: LogEntry[] = [];
   let expectedTotal: number | undefined;
   const ids = new Set<string>();
@@ -42,7 +42,7 @@ export async function getApiConnectEvents(config: Config, input: AnalyticsSearch
     if (expectedTotal !== undefined && data.total !== expectedTotal)
       throw new ServiceError('APIC_RESULTS_CHANGED', 'API Connect event count changed during pagination; retry the analysis');
     expectedTotal = data.total;
-    if ((data.offset !== undefined && data.offset !== entries.length) || data.events.length > 100 || entries.length + data.events.length > data.total)
+    if ((data.offset !== undefined && data.offset !== entries.length) || data.events.length > config.APIC_PAGE_SIZE || entries.length + data.events.length > data.total)
       throw new ServiceError('UPSTREAM_INVALID_RESPONSE', 'API Connect returned inconsistent pagination');
     for (const row of data.events) {
       // The published Event schema wraps the body in "event"; some deployments flatten it.

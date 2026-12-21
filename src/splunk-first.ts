@@ -5,7 +5,7 @@ import { Dispatcher } from './sanitization/transaction-policy.js';
 import { category, Registry } from './sanitization/protected-values.js';
 import { Budget } from './sanitization/formats.js';
 import { currentApicTokens } from './apic-auth.js';
-import { configuredSecrets, splunkSettings, type Config } from './config.js';
+import { configuredSecrets, requireSplunk, type Config } from './config.js';
 import { ServiceError, type AnalyticsSearchInput, type LogEntry } from './contracts.js';
 import type { Providers } from './providers.js';
 import type { SplunkRow } from './splunk.js';
@@ -70,10 +70,7 @@ function eventKey(row:SplunkRow) {
 
 export async function splunkFirst(config: Config, providers: Providers, search: AnalyticsSearchInput,
   policy: Policy, rules: unknown = [], fetcher:Fetch = fetch) {
-  const settings = splunkSettings.safeParse(config);
-  if (!settings.success || settings.data.SPLUNK_INDEX_APIC === settings.data.SPLUNK_INDEX_ACE)
-    throw new ServiceError('SPLUNK_CONFIG','Missing or invalid Splunk configuration',500);
-  const { SPLUNK_INDEX_APIC, SPLUNK_INDEX_ACE, SPLUNK_MAX_EVENTS, SPLUNK_MAX_RESPONSE_BYTES } = settings.data;
+  const { SPLUNK_INDEX_APIC, SPLUNK_INDEX_ACE, SPLUNK_MAX_EVENTS, SPLUNK_MAX_RESPONSE_BYTES } = requireSplunk(config);
   const mapping = { SPLUNK_INDEX_APIC, SPLUNK_INDEX_ACE, SPLUNK_MAX_EVENTS, SPLUNK_MAX_RESPONSE_BYTES };
   const {transactionId,from,to} = search;
   const warnings = new Set<string>(['LLM_RELEASE_PENDING']);

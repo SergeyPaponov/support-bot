@@ -3,7 +3,7 @@ import { request as httpsRequest } from 'node:https';
 import { Readable } from 'node:stream';
 import { parseStructured } from './sanitization/structured-json.js';
 import { z } from 'zod';
-import { splunkSettings, type Config } from './config.js';
+import { requireSplunk, type Config } from './config.js';
 import { ServiceError, transactionSearchWindow } from './contracts.js';
 import { requestText, UpstreamHttpError, type Fetch } from './http.js';
 import { getLogger, rememberSensitive } from './observability/context.js';
@@ -136,9 +136,7 @@ function splunkTransport(fetcher:Fetch,url:string,caFile?:string):Fetch {
 }
 
 export async function searchSplunk(config: Config, input: SplunkInput, fetcher: Fetch = fetch) {
-  const settings = splunkSettings.safeParse(config);
-  if (!settings.success) throw new ServiceError('SPLUNK_CONFIG', 'Missing or invalid Splunk configuration', 500);
-  const c = settings.data;
+  const c = requireSplunk(config);
   const mode = input.mode ?? 'error-details';
   const search = buildSplunkSearch(c.SPLUNK_INDEX_APIC, c.SPLUNK_INDEX_ACE, input.transactionId, mode, c.SPLUNK_MAX_EVENTS);
   const window = absolute.optional().safeParse(input.window);

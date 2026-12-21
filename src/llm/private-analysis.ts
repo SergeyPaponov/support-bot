@@ -1,7 +1,7 @@
 import { extractSwaggerContext } from './swagger-context.js';
 import { LlmRelease } from './release.js';
 import { z } from 'zod';
-import { configuredSecrets, type Config } from '../config.js';
+import { privateEndpoint, type configuredSecrets, type Config } from '../config.js';
 import { ServiceError } from '../contracts.js';
 import { requestText, type Fetch } from '../http.js';
 import { getLogger } from '../observability/context.js';
@@ -72,23 +72,11 @@ export type InternalAnalysisResult={readonly [internal]:true};
 export type ApprovedRequest={readonly [approved]:true};
 const ticket=<T>()=>Object.freeze(Object.create(null)) as T;
 const failure=(code='OUTBOUND_BLOCKED')=>new ServiceError(code,'Private analysis unavailable');
-function endpoint(c:Server) {
-  const text=c.LLM_URL.replace(/\{(org|catalog|connector_id)\}/g,(_,key:string)=>{
-    const v=key==='org'?c.LLM_ORG:key==='catalog'?c.LLM_CATALOG:c.LLM_CONNECTOR_ID;
-    if (!v || !/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,199}$/.test(v)) throw failure();
-    return v;
-  });
-  const url=new URL(text);
-  if (!/^https:\/\/[^/?#@\\\s{}]+(?:\/[^?#{}\\\s]*)?$/.test(text) || url.username || url.password ||
-      !/^[\x20-\x7e]+$/.test(c.LLM_API_KEY) || c.LLM_API_KEY.trim()!==c.LLM_API_KEY || configuredSecrets(c).some(s=>text.includes(s) ||
-        decodeURIComponent(text).includes(s) || text.includes(Buffer.from(s).toString('base64url')))) throw failure();
-  return url.href;
-}
-
 // Only trusted bootstrap code supplies settings and transport. No per-request overrides.
 export function createPrivateAnalysis(options:Options,fetcher:Fetch) {
   const server=Object.freeze({...options.server});
-  const url=endpoint(server);
+  let url:string;
+  try { url=privateEndpoint(server); } catch { throw failure(); }
   const testMode=server.LLM_MODE==='test';
   const timeout=z.number().int().min(100).max(120000).parse(testMode ? server.LLM_TIMEOUT_MS : server.UPSTREAM_TIMEOUT_MS);
   const maximum=z.number().int().min(1).max(2097152).parse(server.LLM_MAX_RESPONSE_BYTES);

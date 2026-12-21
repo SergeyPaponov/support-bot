@@ -2,23 +2,26 @@ import { createServer } from 'node:http';
 import { writeSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { createApp } from './app.js';
-import { configuredSecrets, readConfig } from './config.js';
+import { configuredSecrets, readConfig, ConfigurationError, validateRuntime, connectorUrl } from './config.js';
 import { Lifecycle } from './lifecycle.js';
 import { createLogger, type Logger } from './logger.js';
 import { installShutdown } from './shutdown.js';
-import { readLoggingConfig } from './observability/config.js';
+import { parseDisclosure } from './llm/test-release-config.js';
+import { LoggingConfigError } from './observability/config.js';
 import { runWithLogContext, setDefaultLogger } from './observability/context.js';
 import { traceFunction } from './observability/tracing.js';
 import { logHttpParserErrors } from './observability/http.js';
 
 /** Shared production bootstrap. A logger/configuration failure never prints raw errors. */
 export function startRuntime() {
+  const env={...process.env};
   let logger: Logger;
   try {
-    logger = createLogger({ config: readLoggingConfig(process.env), knownSecrets: configuredSecrets(process.env) });
-  } catch {
+    logger = createLogger({ config: env, knownSecrets: configuredSecrets(env) });
+  } catch (error) {
     try { writeSync(2, JSON.stringify({ timestamp: new Date().toISOString(), level: 'fatal', event: 'startup_failed',
-      requestId: randomUUID(), errorCode: 'LOGGER_INITIALIZATION_FAILED' }) + '\n'); } catch {}
+      requestId: randomUUID(), errorCode: 'LOGGER_INITIALIZATION_FAILED',
+      parameters:error instanceof LoggingConfigError ? error.parameters : undefined }) + '\n'); } catch {}
     process.exitCode = 1; return undefined;
   }
   setDefaultLogger(logger);
@@ -26,9 +29,31 @@ export function startRuntime() {
     const startup = logger.operation('process');
     startup.log('startup', 'started');
     try {
-      const config = traceFunction('config', 'readConfig', readConfig)(process.env);
+      const report=(status:string,fields:Record<string,unknown>={})=>logger.emit('info','DIAGNOSTIC',
+        {module:'config',functionName:'startRuntime',status,...fields});
+      report('CONFIGURATION_LOADING');
+      const config = traceFunction('config', 'readConfig', readConfig)(env);
+      const ready=validateRuntime(config);
+      if (config.LLM_MODE==='test') {
+        try { parseDisclosure(config.LLM_TEST_DISCLOSURE); }
+        catch { throw new ConfigurationError(['LLM_TEST_DISCLOSURE']); }
+      }
       const lifecycle = new Lifecycle();
       const app = traceFunction('runtime', 'createApp', createApp)(config, undefined, { lifecycle, logger });
+      report('CONFIGURATION_VALIDATED');
+      // Only origins are logged. Selectors, query strings and credentials stay private.
+      const origin=(url?:string)=>url ? new URL(url).origin : undefined;
+      report('APPLICATION_CONFIGURATION_SUMMARY',{
+        environment:config.APP_ENV,logLevel:config.LOG_LEVEL,mode:config.LLM_MODE,
+        splunk:origin(config.SPLUNK_HOSTNAME),analytics:origin(config.APIC_PLATFORM_URL),
+        management:origin(config.APIC_SPEC_URL_TEMPLATE),authentication:origin(config.APIC_TOKEN_URL),
+        connector:config.LLM_MODE==='test'?origin(connectorUrl(config)):undefined,
+        concurrency:config.MAX_CONCURRENT_ANALYSES,upstreamTimeoutMs:config.UPSTREAM_TIMEOUT_MS,
+        llmTimeoutMs:config.LLM_TIMEOUT_MS,llmMaxBytes:config.LLM_MAX_RESPONSE_BYTES,
+        maxEvents:config.SPLUNK_MAX_EVENTS,maxBytes:config.SPLUNK_MAX_RESPONSE_BYTES,
+        pageSize:config.APIC_PAGE_SIZE,shutdownMs:config.SHUTDOWN_TIMEOUT_MS,analysisEnabled:ready,
+      });
+      if (!ready) logger.emit('warn','DIAGNOSTIC',{module:'config',errorCode:'SPLUNK_CONFIG',status:'HEALTH_ONLY'});
       const server = createServer(app);
       logHttpParserErrors(server, logger);
       let fatal = false;
@@ -48,11 +73,14 @@ export function startRuntime() {
         void logger.close(1000).then(() => { process.exitCode = 1; });
       });
       server.listen(config.PORT, config.HOST, () => {
-        if (lifecycle.markReady()) startup.log('ready', 'success');
+        if (ready && lifecycle.markReady()) startup.log('ready', 'success');
       });
       return server;
     } catch (error) {
-      logger.emit('fatal', 'startup_failed', { errorCode: 'STARTUP_FAILED', error });
+      const parameters=error instanceof ConfigurationError ? error.parameters :
+        error instanceof Error && error.message==='Invalid or unreadable sanitization policy' ? ['DATA_POLICY_FILE'] : undefined;
+      if (parameters) logger.emit('error','DIAGNOSTIC',{module:'config',status:'CONFIGURATION_INVALID',parameters});
+      logger.emit('fatal', 'startup_failed', { errorCode: 'STARTUP_FAILED' });
       void logger.close(1000).then(() => { process.exitCode = 1; });
       return undefined;
     }

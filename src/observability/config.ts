@@ -19,6 +19,10 @@ export const loggingConfigSchema = z.object({
 export type LoggingConfig = z.infer<typeof loggingConfigSchema>;
 export function readLoggingConfig(env: Record<string, unknown> = {}) {
   const parsed = loggingConfigSchema.safeParse(env);
-  if (!parsed.success) throw new Error('Invalid logging configuration');
+  if (!parsed.success) throw new LoggingConfigError(parsed.error.issues.map(i=>String(i.path[0])));
   return parsed.data;
+}
+
+export class LoggingConfigError extends Error {
+  constructor(readonly parameters:string[]) { super('Invalid logging configuration'); }
 }

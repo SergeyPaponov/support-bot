@@ -8,6 +8,7 @@ import { Analyzer } from '../src/analyzer.js';
 import { createApp } from '../src/app.js';
 import { readConfig } from '../src/config.js';
 import { createPrivateAnalysis, type ApprovedRequest } from '../src/llm/private-analysis.js';
+import { LlmRelease } from '../src/llm/release.js';
 import { requestCompletion } from '../src/llm.js';
 import { loadPolicy } from '../src/sanitization/policy.js';
 import { runWithLogContext } from '../src/observability/context.js';
@@ -29,7 +30,7 @@ const env={...apicAuthConfig,SERVER_API_KEY:headers.authorization.slice(7),LOG_D
   APIC_PLATFORM_URL:'https://analytics.example',APIC_ANALYTICS_SERVICE:'analytics',APIC_ORG:'dev',APIC_CATALOG:'internal',
   APIC_SPEC_URL_TEMPLATE:'https://management.example/spec/{apiId}',SPLUNK_HOSTNAME:'https://splunk.example',
   SPLUNK_TOKEN:'synthetic-splunk-token',SPLUNK_INDEX_APIC:'api',SPLUNK_INDEX_ACE:'ace',
-  LLM_MODE:'test',LLM_URL:endpoint,LLM_API_KEY:'Custom synthetic-vertex-key',
+  LLM_MODE:'test',LLM_URL:endpoint,LLM_ALLOWED_URL:endpoint,LLM_API_KEY:'Custom synthetic-vertex-key',
   LLM_TEST_DISCLOSURE:JSON.stringify({details:[{kind:'MESSAGE',path:'/raw/message'}]}),
   DATA_POLICY_FILE:join(tmp,'policy.json')};
 const config=readConfig(env);
@@ -115,8 +116,19 @@ test('REST preserves deterministic analysis and sends one exact Vertex POST in b
 
 test('TEST grant is mandatory, specific, revocable, single use and unavailable to legacy transport',async()=>{
   const f=fixture();
+  const other='https://other.invalid/api/connectors/mock-id';
+  assert.throws(()=>readConfig({...env,LLM_URL:other}),/LLM_ALLOWED_URL/);
+  assert.throws(()=>LlmRelease.requireTest({...config,LLM_URL:other},loadPolicy(config.DATA_POLICY_FILE)),
+    {code:'LLM_RELEASE_PENDING'});
+  const observed:string[]=[];
+  const altered=new Analyzer({...config,LLM_URL:other},async url=>{
+    observed.push(String(url));
+    return Response.json({results:[row]});
+  });
+  assert.ok((await altered.analyzeTransaction({transaction_id:globalId})).warnings.includes('LLM_OUTBOUND_BLOCKED'));
+  assert.deepEqual(observed.map(url=>new URL(url).hostname),['splunk.example']);
   for (const setting of [{LLM_MODE:'disabled'},{LLM_MODE:undefined},
-    {LLM_URL:'https://other.invalid/api/connectors/mock-id'},{LOG_HTTP_BODY:'all'},{LLM_TEST_DISCLOSURE:'invalid'}]) {
+    {LOG_HTTP_BODY:'all'},{LLM_TEST_DISCLOSURE:'invalid'}]) {
     const denied=fixture(undefined,readConfig({...env,...setting}));
     assert.ok((await denied.run()).warnings.includes('LLM_RELEASE_PENDING'));
     assert.equal(denied.calls.length,0);

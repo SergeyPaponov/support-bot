@@ -1,6 +1,6 @@
 import { LlmRelease } from './llm/release.js';
 import { z } from 'zod';
-import type { Config } from './config.js';
+import { connectorUrl, type Config } from './config.js';
 import { ServiceError } from './contracts.js';
 import { parseJson, requestText, type Fetch } from './http.js';
 import { getLogger } from './observability/context.js';
@@ -13,9 +13,7 @@ const FILE_INSTRUCTION = 'The two attached text/plain files contain JSON encoded
 export const requestCompletion = traceFunction('llm', 'requestCompletion', async function(config: Config, fetcher: Fetch, systemPrompt: string,
   context: Awaited<ReturnType<typeof buildDiagnosticContext>>['context']) {
   let content = '';
-  const url = config.LLM_URL.replaceAll('{org}', encodeURIComponent(config.LLM_ORG ?? ''))
-    .replaceAll('{catalog}', encodeURIComponent(config.LLM_CATALOG ?? ''))
-    .replaceAll('{connector_id}', encodeURIComponent(config.LLM_CONNECTOR_ID ?? ''));
+  const url = config.LLM_URL ? connectorUrl(config) : '';
   LlmRelease.requireApproval(fetcher,url);
   const { spec, ...logContext } = context;
   const file = (value: unknown) => ({ mimeType: 'text/plain', data: Buffer.from(JSON.stringify(value), 'utf8').toString('base64') });

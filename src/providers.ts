@@ -77,7 +77,7 @@ export class Providers {
     const seen = new Set<string>();
     let offset = 0, total: number | undefined;
     for (let page = 0; page < 20; page++) {
-      const url = new URL(base); url.searchParams.set('offset', String(offset)); url.searchParams.set('limit', '100');
+      const url = new URL(base); url.searchParams.set('offset', String(offset)); url.searchParams.set('limit', String(this.config.APIC_PAGE_SIZE));
       const raw = await this.get('API Connect', url.href, 'application/json');
       const result = apiListSchema.safeParse(parseJson(raw, 'API Connect API list'));
       if (!result.success) throw new ServiceError('UPSTREAM_INVALID_RESPONSE', 'API Connect must return a complete API list', 502);
