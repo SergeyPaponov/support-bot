@@ -1,41 +1,39 @@
 {
   "schemaVersion": 1,
-  "taskId": "CR-TLS-001",
-  "workPackage": "WP7.3",
+  "taskId": "CR-FLOW-001",
+  "workPackage": "WP7.4",
   "taskStatus": "ACTIVE",
   "developmentState": "ACTIVE",
-  "baseCommit": "c64e2640b87c60e27892dbc07f2ef2564b025dfd",
+  "baseCommit": "b122f4cc67e6ce2ccd028c7dec7b2957137c183b",
   "authorizedPaths": [
+    "src/splunk-first.ts",
+    "src/llm/private-analysis.ts",
+    "test/analysis-flow.test.ts",
     "src/config.ts",
-    "src/splunk.ts",
     "src/runtime.ts",
     "src/logger.ts",
-    "test/splunk-tls.test.ts",
-    ".env.example",
-    "README.md",
-    "deploy/openshift/configmap.yaml",
-    "deploy/openshift/README.md",
     "src/apic-analytics.ts",
     "src/providers.ts",
     "src/observability/config.ts",
-    "src/splunk-first.ts",
     "test/wp7.test.ts"
   ],
   "intendedScope": [
-    "WP7.3 only. Obtain independent owner confirmation of the policy SHA before implementation. Only the first nine paths may change.",
-    "Centralize Splunk TLS settings and validate PEM bundles. Apply options only to the Splunk HTTPS request. Add safe startup and failure diagnostics and register the warning event. Document local debugging, secure defaults and OpenShift CA mounting.",
-    "Historical exceptions only, no new edits: src/apic-analytics.ts, src/providers.ts, src/observability/config.ts, src/splunk-first.ts, test/wp7.test.ts."
+    "WP7.4 only. Require independent owner approval of the policy SHA before implementation. Only the first three paths may change.",
+    "splunkFirst(): finalize original evidence after incremental correlation, handle optional enrichment and reuse verified analysis for REST and LLM. Add safe stage diagnostics.",
+    "createPrivateAnalysis(), analyze() and prepare(): keep verified results private to one request and unchanged evidence snapshot. Reuse the existing private session mechanism. Add synthetic regression and invocation-count tests in test/analysis-flow.test.ts.",
+    "Historical exceptions only, no new edits: src/config.ts, src/runtime.ts, src/logger.ts, src/apic-analytics.ts, src/providers.ts, src/observability/config.ts, test/wp7.test.ts."
   ],
   "prohibitedChanges": [
-    "No global TLS changes, insecure fallback, retries on certificate failure or changes to other clients, REST contracts, Splunk authentication, search, timeouts or response handling.",
-    "No changes to LLM release or destination authorization, sanitization, token management, analysis, Swagger or logging architecture. No secrets, keys or certificates in Git or logs.",
-    "No weakened assertions, new dependencies, live services, unrelated changes, governance edits during implementation, merge, deployment or WP7.4."
+    "No shared analysis cache, stale or caller-fabricated results, raw disclosure, weaker ownership or security checks, or changes to REST and connector contracts.",
+    "No changes to existing tests, governance during implementation, configuration, TLS, token management, Swagger extraction, logging architecture or dependencies. No unrelated refactoring, live services or WP7.5.",
+    "No implementation commit, push, merge or deployment without separate owner authorization."
   ],
   "acceptanceCriteria": [
-    "SPLUNK_TLS_VERIFY defaults to true with certificate and hostname verification. Permit false only with explicit APP_ENV=local or debug. Reject false for omitted environment, dev, test and prod. Require HTTPS for overrides and reject false with SPLUNK_CA_FILE.",
-    "Support an optional Splunk-only PEM CA bundle. Reject invalid or unreadable CA files without fallback. Preserve TLS verification for Analytics, Management, Token Manager, LLM and all other clients.",
-    "Log client, environment, verification status, CA presence and validation outcome. Emit WARN SPLUNK_TLS_VERIFICATION_DISABLED when disabled. Distinguish chain, hostname, expiry, handshake, CA file and timeout failures with safe original diagnostic codes where available.",
-    "Use temporary synthetic TLS fixtures and mocks for trusted and untrusted certificates, custom CA, full environment matrix, client isolation, warning and error diagnostics, and secret protection. Preserve WP7.1 and WP7.2 regressions."
+    "Compare identical synthetic fixtures against the baseline. Demonstrate one final normalizeInternal, analyzeTransaction, localValidation and accountMismatch per unchanged snapshot. Preserve independent local/global bridge verification, incremental correlation and request isolation.",
+    "Preserve original internal evidence, successful chain metadata, detailed errors and selective retrieval. Reject unsafe or unverified ownership and correlation conflicts.",
+    "Preserve deterministic findings with clear warnings when optional Analytics or Swagger is unavailable with sufficient verified evidence, or LLM is disabled, blocked or fails. Preserve required Swagger behavior and distinguish hypotheses.",
+    "Preserve credential discovery, two-pass projection, disclosure and reference integrity, serialized and decoded attachment checks, single-use capabilities, destination and release checks, response protection and byte limits. Block unsafe requests before transport.",
+    "Use safe structured stage diagnostics and verify WP7.1 through WP7.3, security, sanitization, correlation and LLM regressions."
   ],
   "requiredValidation": [
     "npm run typecheck",
@@ -43,13 +41,19 @@
     "npm run lint --if-present",
     "npm test",
     "node --test scripts/check-change-scope.test.mjs",
-    "node --import tsx --test test/splunk-tls.test.ts test/configuration.test.ts test/credential-discovery.test.ts test/vertex-poc.test.ts",
+    "node --import tsx --test test/analysis-flow.test.ts test/splunk-tls.test.ts test/configuration.test.ts test/credential-discovery.test.ts test/vertex-poc.test.ts",
     "git diff --check",
     "Run trusted checker 86cf0bb427428ee1227ec0d3bd7af75ffff82379 with the owner-confirmed policy before implementation, after each correction and at completion. Verify historical-only paths with git diff --exit-code against baseCommit."
   ],
   "maxCorrectionCycles": 3,
-  "ownerApprovalReference": "OWNER:CR-TLS-001:Owner accepted WP7.2 at c64e2640b87c60e27892dbc07f2ef2564b025dfd and approved the WP7.3 TLS matrix, nine paths, frozen exceptions and separate policy commit and push.",
+  "ownerApprovalReference": "OWNER:CR-FLOW-001:Owner accepted WP7.3 at b122f4cc67e6ce2ccd028c7dec7b2957137c183b and approved the three WP7.4 paths, WP7 exception, private verified analysis reuse and separate policy commit and push.",
   "approvedExceptions": [
+    {
+      "changeRequestId": "CR-FLOW-001",
+      "componentId": "WP7",
+      "path": "src/splunk-first.ts",
+      "approvalReference": "OWNER:CR-FLOW-001:Approved WP7 orchestration, optional enrichment and verified analysis reuse at src/splunk-first.ts on b122f4cc67e6ce2ccd028c7dec7b2957137c183b"
+    },
     {
       "changeRequestId": "CR-TLS-001",
       "componentId": "TOKEN",
@@ -91,12 +95,6 @@
       "componentId": "LOGGING",
       "path": "src/observability/config.ts",
       "approvalReference": "OWNER:CR-CONFIG-001:Approved configuration-only exception for LOGGING at src/observability/config.ts on c22f95a7d86bfdff8e44a95f2094defbc270dc5d"
-    },
-    {
-      "changeRequestId": "CR-CONFIG-001",
-      "componentId": "WP7",
-      "path": "src/splunk-first.ts",
-      "approvalReference": "OWNER:CR-CONFIG-001:Approved configuration-only exception for WP7 at src/splunk-first.ts on c22f95a7d86bfdff8e44a95f2094defbc270dc5d"
     },
     {
       "changeRequestId": "CR-LLM-005",
