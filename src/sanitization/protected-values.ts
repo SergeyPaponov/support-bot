@@ -37,14 +37,45 @@ export class Registry {
       this.budget.stop();
     this.#entries.set(text, kind);
   }
-  discover(text: string) {
+  readonly discovery = { structured:0, standalone:0, assignment:0, ignored:0 };
+  discover(text: string, credentialField=false) {
     this.budget.charge(text.length);
-    for (const m of text.matchAll(/\b(?:Bearer|Basic)\s+([a-zA-Z0-9+\/._=:-]+)/gi))
-      this.add(m[1], 'credential');
+    // A complete scheme/value field is also used in logs without a header name.
+    // In free prose a scheme alone is insufficient evidence of a credential.
+    let found=false;
+    const hasScheme=/\b(?:Bearer|Basic)\s/i.test(text);
+    if (hasScheme) {
+      const scheme=credentialField ? /\b(?:Bearer|Basic)\s+([a-zA-Z0-9+\/._~=:-]+)/gi :
+        /^[ \t]*(?:Bearer|Basic)[ \t]+([a-zA-Z0-9+\/._~=:-]+)[ \t]*\r?$/gim;
+      for (const match of text.matchAll(scheme)) {
+        this.add(match[1],'credential');
+        this.discovery[credentialField?'structured':'standalone']++;
+        found=true;
+      }
+      // Serialized header maps, plain HTTP lines and XML Authorization elements.
+      for (const match of text.matchAll(/\b(?:proxy-)?authorization(?:["']?[ \t]*[:=][ \t]*["']?|>)\s*(?:Bearer|Basic)\s+([a-zA-Z0-9+\/._~=:-]+)/gi)) {
+        this.add(match[1],'credential');
+        this.discovery.assignment++;
+        found=true;
+      }
+    }
     for (const m of text.matchAll(/\b([a-zA-Z][a-zA-Z0-9_.-]{0,63})[ \t]*[:=][ \t]*["']?([^\s,;"']+)/g)) {
       const kind = category(m[1]!);
-      if (kind) this.add(m[2], kind);
+      if (!kind) continue;
+      // For an assignment the secret follows the scheme. Registering the scheme
+      // itself would block the static Authorization example in recommendations.
+      if (kind==='credential' && /^(?:Bearer|Basic)$/i.test(m[2]!)) {
+        const token=/^\s+([a-zA-Z0-9+\/._~=:-]+)/.exec(text.slice(m.index!+m[0].length));
+        if (token) {
+          if (/^(?:proxy-)?authorization$/i.test(m[1]!)) continue;
+          this.add(token[1],kind);
+          this.discovery.assignment++;
+          found=true;
+        }
+      }
+      this.add(m[2], kind);
     }
+    if (hasScheme && !found) this.discovery.ignored++;
   }
   matches(input: unknown, credentialsOnly = false) {
     return this.search(String(input), credentialsOnly, false);

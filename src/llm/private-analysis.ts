@@ -160,6 +160,7 @@ export function createPrivateAnalysis(options:Options,fetcher:Fetch) {
     const state=sessions.get(handle);
     sessions.delete(handle);
     let guard:Registry|undefined;
+    let stage='DISCLOSURE_PROJECTION';
     try {
       if (!state) throw failure();
       const {snapshot,summary,contract,tokens,permit}=state;
@@ -167,8 +168,11 @@ export function createPrivateAnalysis(options:Options,fetcher:Fetch) {
         (safe,scan,retain)=>{
           const docs=buildOutbound(safe,snapshot.view,summary.analysis,summary.validation,contract,!!summary.findings.length,policy,permit?.disclosure ?? allow);
           // Also pre-screen the fixed phrases for legacy connector replies.
+          stage='STATIC_RECOMMENDATIONS';
           scan(JSON.stringify(recommendations));
+          stage='OUTBOUND_WIRE';
           const body=checkWire(serializeRequest(docs,maximum),docs,scan,maximum);
+          stage='RESPONSE_GUARD';
           guard=retain();
           // Include withheld diagnostic strings even when their key was not a known credential alias.
           const visible=new Set(docs[0].details?.map(d=>d.value));
@@ -187,6 +191,8 @@ export function createPrivateAnalysis(options:Options,fetcher:Fetch) {
       return request;
     } catch {
       guard?.clear();
+      logger?.emit('debug','DIAGNOSTIC',{module:'llm',functionName:'prepare',stage,
+        reasonCode:'OUTBOUND_BLOCKED',durationMs:performance.now()-started});
       logger?.emit('warn','LLM_GATE_DECISION',{module:'llm',functionName:'prepare',status:'BLOCKED',
         errorCode:'OUTBOUND_BLOCKED',durationMs:performance.now()-started});
       throw failure();

@@ -1,3 +1,4 @@
+import { getLogger } from '../observability/context.js';
 import { redactText } from '../redact.js';
 import { normalizedKey } from '../credentials.js';
 import { ProtectionScope } from './shape.js';
@@ -45,6 +46,12 @@ export class Dispatcher {
     catch (e) { this.clear(); throw e; }
   }
   clear() {
+    const {structured,standalone,assignment,ignored}=this.#registry.discovery;
+    if (structured || standalone || assignment || ignored) {
+      getLogger()?.emit('debug','DIAGNOSTIC',{module:'protected-values',functionName:'discover',
+        stage:'DISCOVERY',category:'credential',structured,standalone,assignment,ignored,
+        reasonCode:structured || standalone || assignment?'AUTH_CONTEXT_FOUND':'SCHEME_WITHOUT_CONTEXT'});
+    }
     this.#scope.clear(); this.#registry.clear(); this.#references.clear(); this.#issued.clear();
     this.#pending.length = 0; this.#rules.clear(); this.#receipts.clear(); this.#custom.clear();
   }
@@ -106,7 +113,7 @@ export class Dispatcher {
       }
       if (typeof data === 'string' || typeof data === 'number') {
         if (sensitivity) this.#registry.add(data, sensitivity);
-        if (typeof data === 'string') { b.text(data); this.#registry.discover(data); }
+        if (typeof data === 'string') { b.text(data); this.#registry.discover(data,sensitivity==='credential'); }
         if (sensitivity === 'credential') {
           if (typeof data !== 'string' || !/^\s*[<{"[]/.test(data)) return;
           eligible = false;
