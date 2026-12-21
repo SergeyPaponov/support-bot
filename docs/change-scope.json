@@ -1,71 +1,109 @@
 {
   "schemaVersion": 1,
-  "taskId": "CR-LLM-006",
-  "workPackage": "WP7.1",
+  "taskId": "CR-CONFIG-001",
+  "workPackage": "WP7.2",
   "taskStatus": "ACTIVE",
   "developmentState": "ACTIVE",
-  "baseCommit": "75377685a44e93d4d1bb6250d48f6687f91629a4",
+  "baseCommit": "c22f95a7d86bfdff8e44a95f2094defbc270dc5d",
   "authorizedPaths": [
-    "src/sanitization/protected-values.ts",
-    "src/sanitization/transaction-policy.ts",
-    "src/llm/private-analysis.ts",
-    "test/credential-discovery.test.ts",
     "src/config.ts",
-    "src/logger.ts",
+    "src/runtime.ts",
+    "src/observability/config.ts",
+    "src/llm/test-release-config.ts",
+    "src/llm/private-analysis.ts",
+    "src/llm.ts",
+    "src/splunk.ts",
     "src/splunk-first.ts",
+    "src/apic-analytics.ts",
+    "src/providers.ts",
+    "test/configuration.test.ts",
+    "test/vertex-poc.test.ts",
+    "test/llm-connector.test.ts",
+    ".env.example",
+    "README.md",
+    "docs/vertex-poc.md",
+    "deploy/openshift/configmap.yaml",
+    "deploy/openshift/secret.example.yaml",
+    "deploy/openshift/README.md",
+    "src/logger.ts",
     "test/wp7.test.ts"
   ],
   "intendedScope": [
-    "Only the first four paths may change. Use AGENTS.md and the trusted checker directly pending GOV-003. Confirm the policy SHA separately before implementation.",
-    "Fix Registry.discover and propagate existing authentication context through transaction-policy. Limit private-analysis changes to safe diagnostics. Add synthetic security and mock connector regressions.",
-    "CR-LLM-003 and CR-LLM-005 cover historical differences only. All exception paths must remain identical to baseCommit."
+    "WP7.2 Configuration Externalization only. Confirm policy SHA independently before implementation. Use AGENTS.md and the trusted checker directly pending GOV-003.",
+    "Use centralized immutable typed startup configuration, deployment-controlled service endpoints, operational settings, safe diagnostics, examples and OpenShift runtime injection. Adapt configuration tests only with equivalent or stronger security assertions.",
+    "Only the first 19 paths may change. The historical exceptions for src/logger.ts and test/wp7.test.ts cover baseline drift only. Both files must remain identical to baseCommit."
   ],
   "prohibitedChanges": [
-    "No minimum credential length, word exclusions, envelope-specific bypasses, disclosure expansion or weaker assertions. No raw or encoded secrets or surrounding text in logs.",
-    "No new dependencies, frameworks, gates, live requests, REST or connector changes. Preserve TLS, token management, deterministic analysis, correlation, Swagger, release and logging architecture.",
-    "No governance, backlog or unrelated edits during implementation. No merge or deployment."
+    "No changes to governance, accepted revisions, WP7.1 discovery, disclosure, response protection, TLS verification, release authorization, protocol, authentication behavior, REST contracts or business logic.",
+    "No request-level endpoint overrides, secret logging, security bypasses, new dependencies, client redesign, WP7.3, other work packages, live calls, merge or deployment."
   ],
   "acceptanceCriteria": [
-    "Reproduce Bearer in blocking static recommendations. Ignore the four owner-specified natural-language examples while retaining contextual Basic and Bearer protection in HTTP, JSON, XML, serialized headers and text logs.",
-    "Keep short credentials, configured secrets, provider tokens and supported encodings protected. Preserve Registry.search substring checks, outbound envelope, decoded attachments, diagnostics, Swagger and response protection.",
-    "Demonstrate sanitized mock connector invocation and successful response. Actual disclosure must fail before transport. Use existing debug logging for bounded discovery and rejection reasons without sensitive data."
+    "One build supports local development and debugging, DEV, TEST, PROD and OpenShift with deployment-time settings. Audit constants and preserve protocol and security invariants.",
+    "Validate settings by enabled feature, reject invalid ranges, booleans, enums and unsafe URLs, report variable names without values and log safe startup summaries.",
+    "Support configurable authorized HTTPS LLM hosts and paths, preserving supported templates, disabled mode, destination authorization, connector format and byte limits.",
+    "Document required and optional variables, defaults, constraints and compatibility. Separate OpenShift ConfigMap and Secret settings.",
+    "Use synthetic tests and mocked services to prove endpoint routing, startup validation, secret masking, blocked unauthorized destinations and unchanged WP7.1 security behavior."
   ],
   "requiredValidation": [
     "npm run typecheck",
     "npm run build",
-    "npm test",
-    "node --import tsx --test test/credential-discovery.test.ts",
     "npm run lint --if-present",
+    "npm test",
+    "node --import tsx --test test/configuration.test.ts test/credential-discovery.test.ts test/vertex-poc.test.ts test/llm-connector.test.ts",
     "node --test scripts/check-change-scope.test.mjs",
     "git diff --check",
-    "Use checker 86cf0bb427428ee1227ec0d3bd7af75ffff82379 with the owner-confirmed policy before implementation, after each correction and at completion. Compare every historical exception path with baseCommit using git diff --exit-code."
+    "Run checker 86cf0bb427428ee1227ec0d3bd7af75ffff82379 with owner-pinned policy before implementation, after each correction and at completion. Verify git diff --exit-code against baseCommit for src/logger.ts and test/wp7.test.ts."
   ],
   "maxCorrectionCycles": 3,
-  "ownerApprovalReference": "OWNER:CR-LLM-006:Owner approved WP7.1 credential discovery scope, separate backlog work and policy commits with push on 75377685a44e93d4d1bb6250d48f6687f91629a4.",
+  "ownerApprovalReference": "OWNER:CR-CONFIG-001:Owner accepted WP7.1 and approved the proposed WP7.2 scope, frozen exceptions, secure configuration test adaptations and policy push. Base is the accepted WP7.1 implementation c22f95a7d86bfdff8e44a95f2094defbc270dc5d.",
   "approvedExceptions": [
     {
-      "changeRequestId": "CR-LLM-003",
+      "changeRequestId": "CR-CONFIG-001",
       "componentId": "TOKEN",
       "path": "src/config.ts",
-      "approvalReference": "OWNER:CR-LLM-003:Approved Simplified PoC scope for TOKEN at src/config.ts on 244ce71300e30f9b28390ef4046d710745f4de36"
+      "approvalReference": "OWNER:CR-CONFIG-001:Approved configuration-only exception for TOKEN at src/config.ts on c22f95a7d86bfdff8e44a95f2094defbc270dc5d"
     },
     {
-      "changeRequestId": "CR-LLM-003",
+      "changeRequestId": "CR-CONFIG-001",
       "componentId": "ANALYTICS",
       "path": "src/config.ts",
-      "approvalReference": "OWNER:CR-LLM-003:Approved Simplified PoC scope for ANALYTICS at src/config.ts on 244ce71300e30f9b28390ef4046d710745f4de36"
+      "approvalReference": "OWNER:CR-CONFIG-001:Approved configuration-only exception for ANALYTICS at src/config.ts on c22f95a7d86bfdff8e44a95f2094defbc270dc5d"
+    },
+    {
+      "changeRequestId": "CR-CONFIG-001",
+      "componentId": "ANALYTICS",
+      "path": "src/apic-analytics.ts",
+      "approvalReference": "OWNER:CR-CONFIG-001:Approved configuration-only exception for ANALYTICS at src/apic-analytics.ts on c22f95a7d86bfdff8e44a95f2094defbc270dc5d"
+    },
+    {
+      "changeRequestId": "CR-CONFIG-001",
+      "componentId": "ANALYTICS",
+      "path": "src/providers.ts",
+      "approvalReference": "OWNER:CR-CONFIG-001:Approved configuration-only exception for ANALYTICS at src/providers.ts on c22f95a7d86bfdff8e44a95f2094defbc270dc5d"
+    },
+    {
+      "changeRequestId": "CR-CONFIG-001",
+      "componentId": "LIFECYCLE",
+      "path": "src/runtime.ts",
+      "approvalReference": "OWNER:CR-CONFIG-001:Approved configuration-only exception for LIFECYCLE at src/runtime.ts on c22f95a7d86bfdff8e44a95f2094defbc270dc5d"
+    },
+    {
+      "changeRequestId": "CR-CONFIG-001",
+      "componentId": "LOGGING",
+      "path": "src/observability/config.ts",
+      "approvalReference": "OWNER:CR-CONFIG-001:Approved configuration-only exception for LOGGING at src/observability/config.ts on c22f95a7d86bfdff8e44a95f2094defbc270dc5d"
+    },
+    {
+      "changeRequestId": "CR-CONFIG-001",
+      "componentId": "WP7",
+      "path": "src/splunk-first.ts",
+      "approvalReference": "OWNER:CR-CONFIG-001:Approved configuration-only exception for WP7 at src/splunk-first.ts on c22f95a7d86bfdff8e44a95f2094defbc270dc5d"
     },
     {
       "changeRequestId": "CR-LLM-003",
       "componentId": "LOGGING",
       "path": "src/logger.ts",
       "approvalReference": "OWNER:CR-LLM-003:Approved Simplified PoC scope for LOGGING at src/logger.ts on 244ce71300e30f9b28390ef4046d710745f4de36"
-    },
-    {
-      "changeRequestId": "CR-LLM-005",
-      "componentId": "WP7",
-      "path": "src/splunk-first.ts",
-      "approvalReference": "OWNER:CR-LLM-005:Approved WP7 internal PoC analysis simplification and corresponding secure test expectations at src/splunk-first.ts on a837936b77bc373d1de53baf3a434844890a54f8"
     },
     {
       "changeRequestId": "CR-LLM-005",
