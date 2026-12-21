@@ -1,14 +1,18 @@
 {
   "schemaVersion": 1,
-  "taskId": "CR-FLOW-001",
-  "workPackage": "WP7.4",
+  "taskId": "CR-SWAGGER-001",
+  "workPackage": "WP7.5",
   "taskStatus": "ACTIVE",
   "developmentState": "ACTIVE",
-  "baseCommit": "b122f4cc67e6ce2ccd028c7dec7b2957137c183b",
+  "baseCommit": "ad59c2e60a8716cd7258af5b1dcab911d2d00650",
   "authorizedPaths": [
-    "src/splunk-first.ts",
+    "src/llm/swagger-context.ts",
     "src/llm/private-analysis.ts",
-    "test/analysis-flow.test.ts",
+    "src/llm/context-builder.ts",
+    "src/llm/outbound-security-gate.ts",
+    "test/swagger-context.test.ts",
+    "test/swagger-projection.test.ts",
+    "src/splunk-first.ts",
     "src/config.ts",
     "src/runtime.ts",
     "src/logger.ts",
@@ -18,22 +22,23 @@
     "test/wp7.test.ts"
   ],
   "intendedScope": [
-    "WP7.4 only. Require independent owner approval of the policy SHA before implementation. Only the first three paths may change.",
-    "splunkFirst(): finalize original evidence after incremental correlation, handle optional enrichment and reuse verified analysis for REST and LLM. Add safe stage diagnostics.",
-    "createPrivateAnalysis(), analyze() and prepare(): keep verified results private to one request and unchanged evidence snapshot. Reuse the existing private session mechanism. Add synthetic regression and invocation-count tests in test/analysis-flow.test.ts.",
-    "Historical exceptions only, no new edits: src/config.ts, src/runtime.ts, src/logger.ts, src/apic-analytics.ts, src/providers.ts, src/observability/config.ts, test/wp7.test.ts."
+    "WP7.5 only. Require independent owner confirmation of the policy SHA before implementation. Only the first six paths may change.",
+    "Improve extractSwaggerContext and contractForLLM for operation resolution, effective media types, parameter overrides, bounded local references and safe DIAGNOSTIC events.",
+    "Option B: extend buildOutbound, specSchema and checkWire for a minimal default-deny projection. Require existing structure, constraintFields where applicable and policy authorization at each original source path. Limit additions to approved request and response media types, nested request constraints, numeric and structural bounds, safe formats, arrays, nullable, additionalProperties and semantically faithful supported compositions.",
+    "Adapt Swagger expectations only for the approved contract change, including inherited and overridden media types. Add synthetic extraction and decoded attachment regressions.",
+    "Historical exceptions only, no new edits: src/splunk-first.ts, src/config.ts, src/runtime.ts, src/logger.ts, src/apic-analytics.ts, src/providers.ts, src/observability/config.ts, test/wp7.test.ts."
   ],
   "prohibitedChanges": [
-    "No shared analysis cache, stale or caller-fabricated results, raw disclosure, weaker ownership or security checks, or changes to REST and connector contracts.",
-    "No changes to existing tests, governance during implementation, configuration, TLS, token management, Swagger extraction, logging architecture or dependencies. No unrelated refactoring, live services or WP7.5.",
-    "No implementation commit, push, merge or deployment without separate owner authorization."
+    "No new disclosure permissions, environment variables, identity files, changes to standard sanitization policy or automatic disclosure. Withhold descriptions, patterns, enum values, operation paths, API identifiers, examples, secrets and runtime configuration from the projection. Never forward full or extracted documents.",
+    "No weakening of existing tests, mandatory evidence checks, credential discovery, authorization, outbound or response protection. No changes to local validation, required Swagger behavior, specification retrieval, deterministic analysis, REST, TLS, token management or logging architecture.",
+    "No parallel extractor, remote reference fetching, live services, new dependencies, governance edits during implementation, unrelated work or WP7.6. No implementation commit, push, merge or deployment without separate authorization."
   ],
   "acceptanceCriteria": [
-    "Compare identical synthetic fixtures against the baseline. Demonstrate one final normalizeInternal, analyzeTransaction, localValidation and accountMismatch per unchanged snapshot. Preserve independent local/global bridge verification, incremental correlation and request isolation.",
-    "Preserve original internal evidence, successful chain metadata, detailed errors and selective retrieval. Reject unsafe or unverified ownership and correlation conflicts.",
-    "Preserve deterministic findings with clear warnings when optional Analytics or Swagger is unavailable with sufficient verified evidence, or LLM is disabled, blocked or fails. Preserve required Swagger behavior and distinguish hypotheses.",
-    "Preserve credential discovery, two-pass projection, disclosure and reference integrity, serialized and decoded attachment checks, single-use capabilities, destination and release checks, response protection and byte limits. Block unsafe requests before transport.",
-    "Use safe structured stage diagnostics and verify WP7.1 through WP7.3, security, sanitization, correlation and LLM regressions."
+    "Use confirmed APIC HTTP 400 or 422 with verified API and version, consistent method and unambiguous exact or template path. Preserve original documents and WP7.4 single deterministic analysis.",
+    "Support Swagger 2.0 and OpenAPI 3.0 and 3.1. Preserve effective consumes and produces including empty overrides without JSON substitution, content media types, parameter inheritance, request and relevant error schemas, business keys, untrusted schema descriptions and original validation semantics internally.",
+    "Retain only necessary local dependencies with escaped pointers and safe cycles. Apply size, depth and node limits. Exclude unrelated operations, examples, deployment and security metadata. Reject unsafe or unresolved references.",
+    "Keep optional failures partial with explicit limitations, never claim unverified validation. Log safe stage, outcome, reason, duration and sizes without sensitive values.",
+    "Test original immutability, denied and permitted projections, unsupported and ambiguous inputs, decoded second Base64 attachment and serialized wire checks, protected values, single-use capabilities, response protection and analysis invocation counts."
   ],
   "requiredValidation": [
     "npm run typecheck",
@@ -41,12 +46,12 @@
     "npm run lint --if-present",
     "npm test",
     "node --test scripts/check-change-scope.test.mjs",
-    "node --import tsx --test test/analysis-flow.test.ts test/splunk-tls.test.ts test/configuration.test.ts test/credential-discovery.test.ts test/vertex-poc.test.ts",
+    "node --import tsx --test test/swagger-context.test.ts test/swagger-projection.test.ts test/wp6.test.ts test/analysis-flow.test.ts test/vertex-poc.test.ts test/wp7.test.ts",
     "git diff --check",
     "Run trusted checker 86cf0bb427428ee1227ec0d3bd7af75ffff82379 with the owner-confirmed policy before implementation, after each correction and at completion. Verify historical-only paths with git diff --exit-code against baseCommit."
   ],
   "maxCorrectionCycles": 3,
-  "ownerApprovalReference": "OWNER:CR-FLOW-001:Owner accepted WP7.3 at b122f4cc67e6ce2ccd028c7dec7b2957137c183b and approved the three WP7.4 paths, WP7 exception, private verified analysis reuse and separate policy commit and push.",
+  "ownerApprovalReference": "OWNER:CR-SWAGGER-001:Owner accepted WP7.4 at ad59c2e60a8716cd7258af5b1dcab911d2d00650 and approved the six WP7.5 files, option B under existing default-deny permissions, corresponding secure Swagger test adaptations and separate policy commit and push.",
   "approvedExceptions": [
     {
       "changeRequestId": "CR-FLOW-001",
