@@ -8,6 +8,9 @@ data:
   APP_ENV: "prod"
   HOST: "0.0.0.0"
   PORT: "3000"
+  SPLUNK_TLS_VERIFY: "true"
+  # Optional dedicated read-only volume, see README.md
+  # SPLUNK_CA_FILE: "/etc/splunk-ca/ca.pem"
   SPLUNK_HOSTNAME: "https://splunk.example.com:8089"
   SPLUNK_INDEX_APIC: "example_apic"
   SPLUNK_INDEX_ACE: "example_ace"

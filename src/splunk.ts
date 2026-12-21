@@ -1,9 +1,8 @@
-import { readFileSync } from 'node:fs';
 import { request as httpsRequest } from 'node:https';
 import { Readable } from 'node:stream';
 import { parseStructured } from './sanitization/structured-json.js';
 import { z } from 'zod';
-import { requireSplunk, type Config } from './config.js';
+import { ConfigurationError, splunkTlsOptions, SplunkCaError, requireSplunk, type Config } from './config.js';
 import { ServiceError, transactionSearchWindow } from './contracts.js';
 import { requestText, UpstreamHttpError, type Fetch } from './http.js';
 import { getLogger, rememberSensitive } from './observability/context.js';
@@ -87,8 +86,21 @@ export function parseSplunkResponse(text: string, limit = eventLimit.parse(undef
   return Object.defineProperty(rows, 'countState', { value: countState });
 }
 
+// Only known transport codes may reach logs. Never forward exception messages.
+const tlsReasons=new Map<string,string>([
+  ['ERR_TLS_CERT_ALTNAME_INVALID','HOSTNAME_MISMATCH'],['CERT_HAS_EXPIRED','CERT_EXPIRED'],
+  ['CERT_NOT_YET_VALID','CERT_NOT_YET_VALID'],
+  ...['DEPTH_ZERO_SELF_SIGNED_CERT','SELF_SIGNED_CERT_IN_CHAIN','UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+    'UNABLE_TO_GET_ISSUER_CERT_LOCALLY','UNABLE_TO_GET_ISSUER_CERT','CERT_UNTRUSTED','CERT_REVOKED',
+    'INVALID_CA','CERT_SIGNATURE_FAILURE'].map(code=>[code,'CERT_CHAIN'] as const),
+  ...['ERR_SSL_WRONG_VERSION_NUMBER','ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE','ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION',
+    'ERR_TLS_HANDSHAKE_TIMEOUT','EPROTO'].map(code=>[code,'TLS_HANDSHAKE'] as const),
+  ...['ETIMEDOUT','UND_ERR_CONNECT_TIMEOUT','ABORT_ERR','UND_ERR_HEADERS_TIMEOUT','UND_ERR_BODY_TIMEOUT']
+    .map(code=>[code,'TIMEOUT'] as const),
+]);
+
 // Replace arbitrary fetch/stream diagnostics before the shared HTTP logger sees them.
-function transportError(error: unknown, bytes: number): ServiceError {
+function transportError(error: unknown, bytes: number, diagnostic:{reason?:string;diagnosticCode?:string}): ServiceError {
   if (error instanceof UpstreamHttpError) {
     const status = error.upstreamStatus;
     const category = status === 401 ? 'UNAUTHORIZED' : status === 403 ? 'FORBIDDEN' :
@@ -99,11 +111,18 @@ function transportError(error: unknown, bytes: number): ServiceError {
     return new ServiceError(error.code, `Splunk response exceeds ${bytes} bytes`);
   if (error instanceof ServiceError && error.code === 'UPSTREAM_EMPTY') return invalid();
   const cause = error instanceof Error && error.cause ? error.cause : error;
-  const code = (cause as NodeJS.ErrnoException | null)?.code ?? '';
-  if ((error instanceof Error && /^(Timeout|Abort)Error$/.test(error.name)) || /TIMEOUT|ETIMEDOUT|ABORT_ERR/.test(code))
+  const raw=(cause as NodeJS.ErrnoException | null)?.code;
+  const code=typeof raw==='string'?raw:'';
+  diagnostic.reason=tlsReasons.get(code);
+  if (diagnostic.reason) diagnostic.diagnosticCode=code;
+  if ((error instanceof Error && /^(Timeout|Abort)Error$/.test(error.name)) || /TIMEOUT|ETIMEDOUT|ABORT_ERR/.test(code)) {
+    diagnostic.reason='TIMEOUT';
     return new ServiceError('SPLUNK_TIMEOUT', 'Splunk request timed out');
-  if (/TLS|SSL|CERT|SELF_SIGNED|UNABLE_TO_VERIFY/.test(code))
+  }
+  if (diagnostic.reason || /TLS|SSL|CERT|SELF_SIGNED|UNABLE_TO_VERIFY/.test(code)) {
+    diagnostic.reason ??= 'TLS_HANDSHAKE';
     return new ServiceError('SPLUNK_TLS', 'Splunk TLS failed');
+  }
   return new ServiceError('SPLUNK_CONNECTION', 'Splunk connection failed');
 }
 
@@ -112,16 +131,14 @@ const absolute = z.object({ from: z.string().datetime({ offset: true }), to: z.s
 
 // Node fetch has no per-request CA option. Keep this HTTPS trust store
 // private to the Splunk POST and stream through the existing bounded reader.
-function splunkTransport(fetcher:Fetch,url:string,caFile?:string):Fetch {
-  if (!caFile) return fetcher;
+function splunkTransport(fetcher:Fetch,url:string,config:Config):Fetch {
+  const {ca,rejectUnauthorized}=splunkTlsOptions(config);
+  if (!ca && rejectUnauthorized) return fetcher;
   if (fetcher!==fetch || !url.startsWith('https:'))
-    throw new ServiceError('SPLUNK_CONFIG','Splunk CA requires native HTTPS transport',500);
-  let ca:Buffer;
-  try { ca=readFileSync(caFile); }
-  catch { throw new ServiceError('SPLUNK_CONFIG','Cannot read Splunk CA file',500); }
+    throw new ServiceError('SPLUNK_CONFIG','Splunk TLS options require native HTTPS transport',500);
   return async (_,init)=>new Promise<Response>((resolve,reject)=>{
     const req=httpsRequest(url,{method:'POST',headers:Object.fromEntries(new Headers(init?.headers)),
-      agent:false,ca,rejectUnauthorized:true,signal:init?.signal ?? undefined},res=>{
+      agent:false,ca,rejectUnauthorized,signal:init?.signal ?? undefined},res=>{
       const status=res.statusCode!;
       if (status<200 || status>=300 || status===204 || status===205) {
         res.destroy();
@@ -146,24 +163,30 @@ export async function searchSplunk(config: Config, input: SplunkInput, fetcher: 
   const url = new URL('/services/search/jobs', c.SPLUNK_HOSTNAME).href;
   const logger = getLogger(), start = performance.now();
   rememberSensitive(c.SPLUNK_TOKEN);
+  const diagnostic:{reason?:string;diagnosticCode?:string}={};
   const metadata = { mode, earliest_time, latest_time, url };
   let status: number | null = null;
   logger?.emit('info', 'SPLUNK_SEARCH_STARTED', metadata);
   try {
-    const text = await requestText(splunkTransport(fetcher,url,config.SPLUNK_CA_FILE), 'Splunk', url, {
+    const text = await requestText(splunkTransport(fetcher,url,config), 'Splunk', url, {
       method: 'POST', headers: { authorization: `Bearer ${c.SPLUNK_TOKEN}`, 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ search, output_mode: 'json', exec_mode: 'oneshot', earliest_time, latest_time,
         max_count: String(c.SPLUNK_MAX_EVENTS + 1), count: String(c.SPLUNK_MAX_EVENTS + 1) }),
     }, config.UPSTREAM_TIMEOUT_MS, {
       logResponseBody: false, maxResponseBytes: c.SPLUNK_MAX_RESPONSE_BYTES,
-      sanitizeTransportError: error => transportError(error, c.SPLUNK_MAX_RESPONSE_BYTES), onResponse: value => { status = value; },
+      sanitizeTransportError: error => transportError(error, c.SPLUNK_MAX_RESPONSE_BYTES,diagnostic), onResponse: value => { status = value; },
     });
     if (status === 206) throw incomplete();
     const events = parseSplunkResponse(text, c.SPLUNK_MAX_EVENTS);
     logger?.emit('info', 'SPLUNK_SEARCH_COMPLETED', { ...metadata, status, eventCount: events.length, durationMs: performance.now() - start });
     return events;
   } catch (error) {
-    logger?.emit('error', 'SPLUNK_SEARCH_FAILED', { ...metadata, status, durationMs: performance.now() - start,
+    if (error instanceof SplunkCaError) {
+      diagnostic.reason=error.reason;
+      diagnostic.diagnosticCode=error.diagnosticCode;
+    }
+    if (error instanceof ConfigurationError) error=new ServiceError('SPLUNK_CONFIG','Invalid Splunk TLS configuration',500);
+    logger?.emit('error', 'SPLUNK_SEARCH_FAILED', { ...metadata, ...diagnostic, status, durationMs: performance.now() - start,
       errorCode: error instanceof ServiceError ? error.code : 'INTERNAL_ERROR' });
     throw error;
   }

@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { writeSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { createApp } from './app.js';
-import { configuredSecrets, readConfig, ConfigurationError, validateRuntime, connectorUrl } from './config.js';
+import { configuredSecrets, readConfig, SplunkCaError, ConfigurationError, validateRuntime, connectorUrl } from './config.js';
 import { Lifecycle } from './lifecycle.js';
 import { createLogger, type Logger } from './logger.js';
 import { installShutdown } from './shutdown.js';
@@ -34,6 +34,11 @@ export function startRuntime() {
       report('CONFIGURATION_LOADING');
       const config = traceFunction('config', 'readConfig', readConfig)(env);
       const ready=validateRuntime(config);
+      const splunkTls={client:'Splunk',environment:config.APP_ENV,tlsVerify:config.SPLUNK_TLS_VERIFY,
+        customCaConfigured:!!config.SPLUNK_CA_FILE};
+      report('SPLUNK_TLS_VALIDATED',splunkTls);
+      if (!config.SPLUNK_TLS_VERIFY) logger.emit('warn','SPLUNK_TLS_VERIFICATION_DISABLED',{
+        ...splunkTls,message:'TLS certificate verification is disabled for Splunk. This setting is permitted only for local debugging.'});
       if (config.LLM_MODE==='test') {
         try { parseDisclosure(config.LLM_TEST_DISCLOSURE); }
         catch { throw new ConfigurationError(['LLM_TEST_DISCLOSURE']); }
@@ -79,7 +84,8 @@ export function startRuntime() {
     } catch (error) {
       const parameters=error instanceof ConfigurationError ? error.parameters :
         error instanceof Error && error.message==='Invalid or unreadable sanitization policy' ? ['DATA_POLICY_FILE'] : undefined;
-      if (parameters) logger.emit('error','DIAGNOSTIC',{module:'config',status:'CONFIGURATION_INVALID',parameters});
+      if (parameters) logger.emit('error','DIAGNOSTIC',{module:'config',status:'CONFIGURATION_INVALID',parameters,
+        ...(error instanceof SplunkCaError ? {client:'Splunk',reason:error.reason,diagnosticCode:error.diagnosticCode} : {})});
       logger.emit('fatal', 'startup_failed', { errorCode: 'STARTUP_FAILED' });
       void logger.close(1000).then(() => { process.exitCode = 1; });
       return undefined;

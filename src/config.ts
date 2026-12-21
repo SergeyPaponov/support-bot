@@ -1,3 +1,5 @@
+import { X509Certificate } from 'node:crypto';
+import { readFileSync, statSync } from 'node:fs';
 import { splunkIndex, byteLimit, eventLimit } from './splunk-search.js';
 import { ServiceError } from './contracts.js';
 import { z } from 'zod';
@@ -56,6 +58,7 @@ export const splunkSettings = z.object({
 const configSchema = z.object({
   ...splunkSettings.shape,
   SPLUNK_HOSTNAME: optionalSetting(splunkSettings.shape.SPLUNK_HOSTNAME),
+  SPLUNK_TLS_VERIFY: z.enum(['true','false']).default('true').transform(value=>value==='true'),
   SPLUNK_CA_FILE: optionalSetting(z.string().trim().min(1)),
   SPLUNK_TOKEN: optionalSetting(splunkSettings.shape.SPLUNK_TOKEN),
   SPLUNK_INDEX_APIC: optionalSetting(splunkIndex),
@@ -173,6 +176,51 @@ export function privateEndpoint(c:Partial<Config>) {
 
 export const tlsDisabled=()=>process.env.NODE_TLS_REJECT_UNAUTHORIZED==='0';
 
+// Only explicitly selected local/debug configurations may opt out. A copy
+// with edited fields cannot inherit this permission.
+const debugSplunk=new WeakSet<Config>();
+
+export class SplunkCaError extends ConfigurationError {
+  constructor(readonly reason:'CA_UNAVAILABLE'|'CA_INVALID',readonly diagnosticCode?:string) {
+    super(['SPLUNK_CA_FILE']);
+  }
+}
+
+function readSplunkCa(file:string) {
+  let pem:string;
+  try {
+    const info=statSync(file);
+    if (!info.isFile() || info.size>1048576) throw new SplunkCaError('CA_INVALID');
+    pem=readFileSync(file,'utf8');
+  } catch (error) {
+    if (error instanceof SplunkCaError) throw error;
+    const code=(error as NodeJS.ErrnoException).code;
+    throw new SplunkCaError('CA_UNAVAILABLE',code && ['ENOENT','EACCES','EPERM','ENOTDIR','ELOOP'].includes(code)?code:undefined);
+  }
+  // Reject partial bundles and unrelated PEM material before handing data to TLS.
+  try {
+    const blocks=pem.trim().split('-----END CERTIFICATE-----');
+    if (blocks.length<2 || blocks.pop()!=='') throw new Error();
+    for (const block of blocks) {
+      const match=/^-----BEGIN CERTIFICATE-----\r?\n([A-Za-z0-9+/=\r\n]+)$/.exec(block.trim());
+      if (!match) throw new Error();
+      const der=match[1]!.replace(/[\r\n]/g,'');
+      const cert=new X509Certificate(Buffer.from(der,'base64'));
+      if (!cert.ca || cert.raw.toString('base64')!==der) throw new Error();
+    }
+    return pem;
+  } catch { throw new SplunkCaError('CA_INVALID'); }
+}
+
+export function splunkTlsOptions(c:Config) {
+  if (tlsDisabled()) throw new ConfigurationError(['NODE_TLS_REJECT_UNAUTHORIZED']);
+  if (c.SPLUNK_TLS_VERIFY!==true && !debugSplunk.has(c))
+    throw new ConfigurationError(['SPLUNK_TLS_VERIFY','APP_ENV']);
+  if ((!c.SPLUNK_TLS_VERIFY || c.SPLUNK_CA_FILE) && !c.SPLUNK_HOSTNAME?.startsWith('https://'))
+    throw new ConfigurationError(['SPLUNK_HOSTNAME']);
+  return {rejectUnauthorized:c.SPLUNK_TLS_VERIFY,ca:c.SPLUNK_CA_FILE?readSplunkCa(c.SPLUNK_CA_FILE):undefined};
+}
+
 export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {
   for (const key of ['PORT','LOG_HTTP_BODY_MAX_BYTES'] as const) {
     if (env[key]!==undefined && !env[key].trim()) throw new ConfigurationError([key]);
@@ -185,12 +233,18 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const result = configSchema.safeParse(bytes === undefined ? env : {...env, LLM_MAX_RESPONSE_BYTES:bytes});
   if (!result.success) throw new ConfigurationError([...new Set(result.error.issues.map(i=>String(i.path[0])))]);
   const c=Object.freeze(result.data);
+  if (!c.SPLUNK_TLS_VERIFY) {
+    if (env.APP_ENV!=='local' && env.APP_ENV!=='debug') throw new ConfigurationError(['SPLUNK_TLS_VERIFY','APP_ENV']);
+    if (c.SPLUNK_CA_FILE) throw new ConfigurationError(['SPLUNK_TLS_VERIFY','SPLUNK_CA_FILE']);
+    if (!c.SPLUNK_HOSTNAME?.startsWith('https://')) throw new ConfigurationError(['SPLUNK_TLS_VERIFY','SPLUNK_HOSTNAME']);
+    debugSplunk.add(c);
+  }
   if (c.LLM_MODE==='test') privateEndpoint(c);
   return c;
 }
 
 export function validateRuntime(c:Config) {
-  if (tlsDisabled()) throw new ConfigurationError(['NODE_TLS_REJECT_UNAUTHORIZED']);
+  splunkTlsOptions(c);
   if (c.APP_ENV==='prod' && c.LLM_MODE==='test') throw new ConfigurationError(['APP_ENV','LLM_MODE']);
   if (c.LLM_MODE==='test' && c.LOG_HTTP_BODY!=='none') throw new ConfigurationError(['LOG_HTTP_BODY']);
   const keys=['SPLUNK_HOSTNAME','SPLUNK_TOKEN','SPLUNK_INDEX_APIC','SPLUNK_INDEX_ACE'] as const;

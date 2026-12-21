@@ -223,3 +223,28 @@ Default `SHUTDOWN_TIMEOUT_MS=90000` задан в ConfigMap; `terminationGracePe
 - Kustomize base и оба strategic patches обработаны локально `kubectl v1.34.1`; Deployment/Service/ConfigMap YAML и image replacement проверены без cluster access.
 
 В среде не было `oc` и OpenShift cluster connection. SCC admission, registry pull, cluster DNS/egress, probes через kubelet и реальные внешние API **не проверялись**. Docker security flags не заменяют проверку реального restricted SCC. Production image signing, SBOM/vulnerability scanning, admission policies и load testing остаются частью release-процесса. Новые auth, business logic, provider changes, transport rewrite, автоматический merge и deploy в WP2 не входят.
+
+## WP7.3 — выделенный CA для Splunk
+
+Оставьте SPLUNK_TLS_VERIFY="true" в ConfigMap. В dev, test и prod отключение проверки запрещено. Без SPLUNK_CA_FILE используется обычная цепочка доверия Node.js. Для отдельного CA подготовьте ConfigMap splunk-ca с ключом ca.pem вне репозитория. Файл должен содержать только PEM-сертификаты CA общим размером до 1 MiB. Закрытые ключи не нужны.
+
+Добавьте элементы к существующим спискам spec.template.spec.volumes и volumeMounts контейнера приложения в конфигурации развёртывания.
+
+```yaml
+volumes:
+  - name: splunk-ca
+    configMap:
+      name: splunk-ca
+      items:
+        - key: ca.pem
+          path: ca.pem
+```
+
+```yaml
+volumeMounts:
+  - name: splunk-ca
+    mountPath: /etc/splunk-ca
+    readOnly: true
+```
+
+Задайте SPLUNK_CA_FILE=/etc/splunk-ca/ca.pem в support-bot-config, обеспечьте чтение для произвольного UID и прямой HTTPS egress к Splunk. Не добавляйте этот отдельный CA в NODE_EXTRA_CA_CERTS. После штатной замены подов проверьте SPLUNK_TLS_VALIDATED с tlsVerify=true и customCaConfigured=true. Ошибки CA_UNAVAILABLE и CA_INVALID требуют исправления монтирования или содержимого файла. Остальные клиенты сохраняют свои настройки.
