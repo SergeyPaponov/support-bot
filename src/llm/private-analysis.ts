@@ -74,13 +74,49 @@ const ticket=<T>()=>Object.freeze(Object.create(null)) as T;
 const failure=(code='OUTBOUND_BLOCKED')=>new ServiceError(code,'Private analysis unavailable');
 // Only trusted bootstrap code supplies settings and transport. No per-request overrides.
 export function createPrivateAnalysis(options:Options,fetcher:Fetch) {
+  return privateFlow(options,fetcher);
+}
+
+type Verified={snapshot:InternalSnapshot;analysis:AnalysisResult;validation:Validation;mismatch:boolean};
+
+// Only this module can bind computed findings to a transport session. The caller
+// selects the specification after classification, never the validation result.
+export function beginFinalAnalysis(server:Config,policy:Policy,mapping:Options['mapping'],
+  text:string,id:string,rules:unknown,fetcher:Fetch) {
+  const options={server:Object.freeze({...server}),mapping:Object.freeze({...mapping}),
+    policy:immutable(validatePolicy(policy))};
+  const snapshot=normalizeInternal(text,id,options.mapping,options.policy.limits,[],options.server.APIC_TRANSACTION_FIELD);
+  let analysis:AnalysisResult;
+  try { analysis=immutable(analyzeTransaction(snapshot.view,rules)); }
+  catch { throw failure('ANALYSIS_FAILED'); }
+  let finalized=false;
+  async function finish(spec?:string) {
+    if (finalized) throw failure();
+    finalized=true;
+    const validation=await localValidation(snapshot,analysis.analysisPlan,spec,options.policy.limits);
+    const mismatch=accountMismatch(snapshot);
+    let consumed=false;
+    async function enrich() {
+      if (consumed || options.server.LLM_MODE!=='test') throw failure();
+      consumed=true;
+      const flow=privateFlow(options,fetcher,{snapshot,analysis,validation,mismatch});
+      const handle=await flow.analyze(text,id,spec);
+      return flow.send(flow.prepare(handle));
+    }
+    return Object.freeze({validation:immutable({status:validation.status,limitation:validation.limitation,
+      findings:validation.findings}),mismatch,enrich});
+  }
+  return Object.freeze({snapshot,analysis,finish});
+}
+
+function privateFlow(options:Options,fetcher:Fetch,verified?:Verified) {
   const server=Object.freeze({...options.server});
   let url:string;
   try { url=privateEndpoint(server); } catch { throw failure(); }
   const testMode=server.LLM_MODE==='test';
   const timeout=z.number().int().min(100).max(120000).parse(testMode ? server.LLM_TIMEOUT_MS : server.UPSTREAM_TIMEOUT_MS);
   const maximum=z.number().int().min(1).max(2097152).parse(server.LLM_MAX_RESPONSE_BYTES);
-  const policy=immutable(validatePolicy(options.policy));
+  const policy=verified ? options.policy : immutable(validatePolicy(options.policy));
   const mapping=Object.freeze({...options.mapping});
   const allow=permissions.parse(options.disclosure ?? {});
   const json=options.diagnosticsJson ?? '{}';
@@ -96,12 +132,13 @@ export function createPrivateAnalysis(options:Options,fetcher:Fetch) {
       if (permit && (server.SPLUNK_INDEX_APIC!==mapping.SPLUNK_INDEX_APIC ||
           server.SPLUNK_INDEX_ACE!==mapping.SPLUNK_INDEX_ACE || !permit.field || permit.endpoint!==url)) throw failure();
       const mode=permit?.field ?? false;
-      const snapshot=normalizeInternal(text,id,mapping,policy.limits,permit ? [] : diagnostics.templates,mode);
-      const analysis=analyzeTransaction(snapshot.view,diagnostics.rules);
-      const validation=await localValidation(snapshot,analysis.analysisPlan,spec,policy.limits);
+      if (verified && (!permit || mode!==server.APIC_TRANSACTION_FIELD)) throw failure();
+      const snapshot=verified?.snapshot ?? normalizeInternal(text,id,mapping,policy.limits,permit ? [] : diagnostics.templates,mode);
+      const analysis=verified?.analysis ?? analyzeTransaction(snapshot.view,diagnostics.rules);
+      const validation=verified?.validation ?? await localValidation(snapshot,analysis.analysisPlan,spec,policy.limits);
       const summary=immutable<Summary>({analysis,validation:{status:validation.status,
         limitation:validation.limitation,findings:validation.findings},
-        findings:accountMismatch(snapshot)?[{findingCode:'ACCOUNT_IDENTIFIER_MISMATCH',result:'OBSERVED'}]:[]});
+        findings:(verified?.mismatch ?? accountMismatch(snapshot))?[{findingCode:'ACCOUNT_IDENTIFIER_MISMATCH',result:'OBSERVED'}]:[]});
       const handle=ticket<InternalAnalysisResult>();
       // The WP6 sanitizer requires explicit global ownership. A local anchor
       // may use its observed bridge only if a second normalization proves
@@ -152,8 +189,11 @@ export function createPrivateAnalysis(options:Options,fetcher:Fetch) {
     try {
       if (!state) throw failure();
       const {snapshot,summary,contract,tokens,permit}=state;
+      logger?.emit('debug','DIAGNOSTIC',{module:'llm',functionName:'prepare',stage:'SANITIZATION_STARTED'});
       const pending=withDisclosure({policy,config:server,tokens,context:snapshot.context,evidence:snapshot.evidence},
         (safe,scan,retain)=>{
+          logger?.emit('debug','DIAGNOSTIC',{module:'llm',functionName:'prepare',stage:'SANITIZATION_COMPLETED',
+            durationMs:performance.now()-started});
           const docs=buildOutbound(safe,snapshot.view,summary.analysis,summary.validation,contract,!!summary.findings.length,policy,permit?.disclosure ?? allow);
           // Also pre-screen the fixed phrases for legacy connector replies.
           stage='STATIC_RECOMMENDATIONS';

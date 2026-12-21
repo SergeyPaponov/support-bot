@@ -1,4 +1,4 @@
-import { createPrivateAnalysis } from './llm/private-analysis.js';
+import { beginFinalAnalysis } from './llm/private-analysis.js';
 import type { Fetch } from './http.js';
 import { getLogger } from './observability/context.js';
 import { Dispatcher } from './sanitization/transaction-policy.js';
@@ -13,10 +13,7 @@ import { buildTransactionContext } from './transaction/context-builder.js';
 import { object } from './transaction/evidence.js';
 import { parseApiReference, transactionApiIdentity } from './api-identity.js';
 import type { Policy } from './sanitization/policy.js';
-import { normalizeInternal } from './analysis/internal-context.js';
-import { analyzeTransaction } from './analysis/error-analysis-engine.js';
-import { localValidation, accountMismatch } from './analysis/local-validation.js';
-
+import type { normalizeInternal } from './analysis/internal-context.js';
 const incomplete = () => new ServiceError('CHAIN_INCOMPLETE','No unambiguous transaction chain',422);
 const blocked = () => new ServiceError('INTERNAL_ANALYSIS_BLOCKED','Private evidence could not be inspected safely',422);
 const failed = () => new ServiceError('ANALYSIS_FAILED','Deterministic analysis failed',500);
@@ -74,6 +71,10 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
   const mapping = { SPLUNK_INDEX_APIC, SPLUNK_INDEX_ACE, SPLUNK_MAX_EVENTS, SPLUNK_MAX_RESPONSE_BYTES };
   const {transactionId,from,to} = search;
   const warnings = new Set<string>(['LLM_RELEASE_PENDING']);
+  const progress=(stage:string,start?:number)=>getLogger()?.emit('debug','DIAGNOSTIC',{
+    module:'splunk-first',functionName:'splunkFirst',stage,durationMs:start===undefined?undefined:performance.now()-start});
+  const correlationStart=performance.now();
+  progress('CORRELATION_STARTED');
   const rows: SplunkRow[] = [];
   const analyticsRefs = new Map<string,string>();
   const ref = (id:string)=>analyticsRefs.get(id) ?? id;
@@ -131,7 +132,7 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
     try { logs = await providers.apiConnectEvents(search); }
     catch {
       diagnostic('apiConnectEvents','ANALYTICS_UNAVAILABLE');
-      if (config.LLM_MODE!=='test' || !current.context.events.length)
+      if (!current.context.events.length)
         throw new ServiceError('ANALYTICS_UNAVAILABLE','API Connect Analytics unavailable');
       logs=[];
       warnings.add('ANALYTICS_UNAVAILABLE');
@@ -175,14 +176,19 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
   if (current.context.normalizationWarnings.some(w=>w.code==='RAW_LIMIT')) throw blocked();
   if (!current.context.events.some(e=>e.source!=='UNKNOWN')) throw incomplete();
 
-  // WP6 trusted side only. No LLM transport, authorization ticket or raw text reaches REST.
-  const snapshot = (() => {
-    try { return normalizeInternal(JSON.stringify({results:rows}),transactionId,mapping,policy.limits,[],config.APIC_TRANSACTION_FIELD); }
-    catch { diagnostic('normalizeInternal','INTERNAL_ANALYSIS_BLOCKED'); throw blocked(); }
-  })();
-  const result = (() => {
-    try { return analyzeTransaction(snapshot.view,rules); }
-    catch { diagnostic('analyzeTransaction','ANALYSIS_FAILED'); throw failed(); }
+  progress('CORRELATION_COMPLETED',correlationStart);
+  const started=performance.now();
+  progress('INTERNAL_ANALYSIS_STARTED');
+  const {snapshot,analysis:result,finish}=(() => {
+    try { return beginFinalAnalysis(config,policy,mapping,JSON.stringify({results:rows}),transactionId,rules,fetcher); }
+    catch (error) {
+      if (error instanceof ServiceError && error.code==='ANALYSIS_FAILED') {
+        diagnostic('analyzeTransaction','ANALYSIS_FAILED');
+        throw failed();
+      }
+      diagnostic('normalizeInternal','INTERNAL_ANALYSIS_BLOCKED');
+      throw blocked();
+    }
   })();
   const apiLogs: LogEntry[] = snapshot.context.apicTransactions.map(({eventId,metadata})=>
     ({id:eventId,source:'api-connect',data:metadata}));
@@ -261,10 +267,12 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
     if (plan.swagger==='REQUIRED' && config.LLM_MODE!=='test') throw unavailable();
   }
   if (apiId==='UNKNOWN' && plan.swagger!=='NOT_REQUIRED') warnings.add('SWAGGER_UNAVAILABLE');
-  const validation = await localValidation(snapshot,plan,spec,policy.limits).catch(()=>{
+  const {validation,mismatch,enrich} = await finish(spec).catch(()=>{
     diagnostic('localValidation','ANALYSIS_FAILED');
     throw failed();
   });
+  progress('CONTRACT_'+validation.status);
+  progress('INTERNAL_ANALYSIS_COMPLETED',started);
   if (validation.limitation) warnings.add(validation.limitation);
   for (const code of result.limitations) {
     warnings.add(code);
@@ -275,26 +283,26 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
     '### '+result.outcome,
     ...result.observations.map(o=>'- '+o.eventType+(o.httpStatus ? ' HTTP '+o.httpStatus : '')+' ('+ref(o.eventId)+')'),
     ...result.diagnoses.map(d=>'- '+d.category+' ('+ref(d.eventId)+', '+d.categoryConfidence+')'),
-    ...(accountMismatch(snapshot) ? ['- ACCOUNT_IDENTIFIER_MISMATCH'] : []),
+    ...(mismatch ? ['- ACCOUNT_IDENTIFIER_MISMATCH'] : []),
     '- '+plan.strategy,
     '- Contract validation '+validation.status,
     ...validation.findings.filter(f=>f.result==='fail').map(f=>'- Failed '+f.constraint),
   ].join('\n');
   if (config.LLM_MODE==='test') {
     warnings.delete('LLM_RELEASE_PENDING');
-    let stage='LLM_INVALID_CONFIGURATION';
+    const enrichmentStart=performance.now();
     try {
-      const flow=createPrivateAnalysis({server:config,policy,mapping},fetcher);
-      stage='LLM_EVIDENCE_UNVERIFIED';
-      const handle=await flow.analyze(JSON.stringify({results:rows}),transactionId,spec);
-      stage='LLM_OUTBOUND_BLOCKED';
-      const request=flow.prepare(handle);
-      const output=await flow.send(request);
+      progress('VERIFIED_ANALYSIS_REUSED');
+      const output=await enrich();
+      progress('LLM_ENRICHMENT_COMPLETED',enrichmentStart);
       analysis+='\n\n### Supplementary LLM recommendations (unverified hypotheses)\n'+output;
     } catch (error) {
       const code=error instanceof ServiceError && ['LLM_RELEASE_PENDING','LLM_RESPONSE_TOO_LARGE','LLM_FAILED'].includes(error.code)
         ? error.code : 'LLM_OUTBOUND_BLOCKED';
       warnings.add(code);
+      progress('LLM_ENRICHMENT_FAILED',enrichmentStart);
+      const stage=error instanceof ServiceError && error.code==='INTERNAL_ANALYSIS_BLOCKED'
+        ? 'LLM_EVIDENCE_UNVERIFIED' : 'LLM_OUTBOUND_BLOCKED';
       if (code==='LLM_OUTBOUND_BLOCKED')
         getLogger()?.emit('warn','LLM_REQUEST_BLOCKED',{module:'llm',errorCode:stage});
     }
