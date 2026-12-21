@@ -1,4 +1,6 @@
-import { extractSwaggerContext } from './swagger-context.js';
+import { parseApiReference } from '../api-identity.js';
+import { record } from '../sanitization/validation.js';
+import { contractSources,extractSwaggerContext } from './swagger-context.js';
 import { LlmRelease } from './release.js';
 import { z } from 'zod';
 import { privateEndpoint, type configuredSecrets, type Config } from '../config.js';
@@ -41,29 +43,65 @@ const response=z.strictObject({success:z.literal(true),response:z.string().min(1
 type Summary={analysis:AnalysisResult;validation:Pick<Validation,'status'|'limitation'|'findings'>;
   findings:readonly {findingCode:'ACCOUNT_IDENTIFIER_MISMATCH';result:'OBSERVED'}[]};
 type Permit=ReturnType<typeof LlmRelease.requireTest>;
-function contractForLLM(snapshot:InternalSnapshot,text:string|undefined,limits:Policy['limits'],validation:Validation) {
+function contractForLLM(snapshot:InternalSnapshot,text:string|undefined,limits:Policy['limits'],validation:Validation,analysis:AnalysisResult) {
   const apic=snapshot.context.apicTransactions;
   const event=apic.length===1?snapshot.context.timeline.find(e=>e.id===apic[0]!.eventId):undefined;
   if (!event || event.statusCertainty!=='CONFIRMED' || (event.httpStatus!==400 && event.httpStatus!==422)) return;
-  const warn=(errorCode:string)=>{
-    getLogger()?.emit('warn','DIAGNOSTIC',{module:'llm',functionName:'extractSwaggerContext',errorCode});
+  const started=performance.now(),documentBytes=Buffer.byteLength(text??'');
+  function log(stage:string,errorCode?:string,contextBytes=0) {
+    getLogger()?.emit(errorCode?'warn':'debug','DIAGNOSTIC',{module:'llm',functionName:'extractSwaggerContext',
+      stage,errorCode,documentBytes,contextBytes,durationMs:performance.now()-started});
+  }
+  const unavailable=(code:string)=>{
+    log(code==='SWAGGER_REFERENCE_UNRESOLVED'?code:'SWAGGER_CONTEXT_UNAVAILABLE',code);
     return undefined;
   };
-  if (!text) return warn('SWAGGER_DOCUMENT_MISSING');
+  log('SWAGGER_EXTRACTION_STARTED');
+  if (!text) return unavailable('SWAGGER_DOCUMENT_MISSING');
   try {
-    if (Buffer.byteLength(text)>128000) return warn('SWAGGER_DOCUMENT_TOO_LARGE');
-    const doc=snapshot.evidence.parsed(event.id)[0];
-    const m=apic[0]!.metadata;
-    const method=m?.request_method ?? m?.http_method ?? doc?.method;
-    const path=doc?.operation_path ?? doc?.uri_path;
-    if (typeof method!=='string' || typeof path!=='string') return warn('SWAGGER_OPERATION_UNRESOLVED');
-    const context=extractSwaggerContext(parseStructured(text,false,limits.maxDepth,limits.maxNodes),
-      {method,path,statusCode:event.httpStatus});
-    if (!context) return warn('SWAGGER_CONTEXT_UNRESOLVED');
-    // Preserve WP6 provenance. Extraction alone cannot authorize a new schema pointer.
-    if (!validation.structure) return warn('SWAGGER_STRUCTURE_UNVERIFIED');
-    return {context,typePath:validation.structure.typePath};
-  } catch { return warn('SWAGGER_EXTRACTION_FAILED'); }
+    if (documentBytes>128000) return unavailable('SWAGGER_DOCUMENT_TOO_LARGE');
+    const docs=snapshot.evidence.parsed(event.id),doc=docs[0],m=apic[0]!.metadata;
+    const spec=parseStructured(text,false,limits.maxDepth,limits.maxNodes);
+    if (!record(spec)||!record(spec.info)||!m||!doc||docs.length!==1||snapshot.limited(event.id)||
+        record(doc.event)||analysis.apiIdentity!=='OBSERVED'||analysis.analysisPlan.swagger==='NOT_REQUIRED'||
+        snapshot.context.normalizationWarnings.some(w=>w.eventId===event.id && w.code==='OPAQUE_RAW'))
+      return unavailable('SWAGGER_EVIDENCE_UNVERIFIED');
+    const ref=parseApiReference(m.api_ref);
+    const consistent=(expected:unknown,values:unknown[])=>typeof expected==='string' && !!expected &&
+      values.includes(expected) && values.every(v=>v===undefined||v===expected);
+    if ((m.api_ref!==undefined&&!ref)||!consistent(spec.info['x-ibm-name'],[m.api_name,ref?.name])||
+        !consistent(spec.info.version,[m.api_version,ref?.version])) return unavailable('SWAGGER_IDENTITY_UNVERIFIED');
+    const methods=[m.request_method,m.http_method,doc.method,doc.request_method,doc.http_method];
+    const method=methods.find(v=>v!==undefined),path=doc.operation_path??doc.uri_path;
+    if (typeof method!=='string'||methods.some(v=>v!==undefined &&
+        (typeof v!=='string'||v.toLowerCase()!==method.toLowerCase()))||
+        typeof path!=='string'||path.length>256||(doc.uri_path!==undefined&&typeof doc.uri_path!=='string'))
+      return unavailable('SWAGGER_OPERATION_UNRESOLVED');
+    const context=extractSwaggerContext(spec,{method,path,uri:doc.uri_path,statusCode:event.httpStatus,reportErrors:true});
+    if (!context) return unavailable('SWAGGER_CONTEXT_UNRESOLVED');
+    log('SWAGGER_OPERATION_RESOLVED');
+    // Local validation already verified JSON media for direct schema pointers.
+    // For templates and references require a single explicit media source.
+    let media:string;
+    if (!validation.structure) {
+      if ((validation.limitation && validation.limitation!=='OPERATION_UNRESOLVED')||
+          doc.request_http_headers!==undefined||typeof doc.request_content_type!=='string'||
+          doc.request_body===undefined||doc.request_body===''||
+          !/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(doc.request_content_type))
+        return unavailable('SWAGGER_STRUCTURE_UNVERIFIED');
+      media=doc.request_content_type.toLowerCase();
+    } else media='application/json';
+    const contract=contractSources(context,spec,method,event.httpStatus,media);
+    if (!contract || (validation.structure && contract.typePath!==validation.structure.typePath))
+      return unavailable('SWAGGER_STRUCTURE_UNVERIFIED');
+    const bytes=Buffer.byteLength(JSON.stringify(context));
+    if (bytes>128000) return unavailable('SWAGGER_CONTEXT_TOO_LARGE');
+    log('SWAGGER_EXTRACTION_COMPLETED',undefined,bytes);
+    return {...contract,documentBytes,contextBytes:bytes};
+  } catch (error) {
+    return unavailable(error instanceof ReferenceError || error instanceof URIError ? 'SWAGGER_REFERENCE_UNRESOLVED' :
+      error instanceof RangeError ? 'SWAGGER_LIMIT_EXCEEDED':'SWAGGER_EXTRACTION_FAILED');
+  }
 }
 
 type State={permit?:Permit;snapshot:InternalSnapshot;summary:Summary;contract:ReturnType<typeof contractForLLM>;tokens:string[]};
@@ -168,7 +206,7 @@ function privateFlow(options:Options,fetcher:Fetch,verified?:Verified) {
           }
         }
       }
-      sessions.set(handle,{permit,snapshot:disclosure,summary,contract:contractForLLM(snapshot,spec,policy.limits,validation),tokens});
+      sessions.set(handle,{permit,snapshot:disclosure,summary,contract:contractForLLM(snapshot,spec,policy.limits,validation,analysis),tokens});
       return handle;
     } catch { throw failure('INTERNAL_ANALYSIS_BLOCKED'); }
   }
@@ -195,6 +233,9 @@ function privateFlow(options:Options,fetcher:Fetch,verified?:Verified) {
           logger?.emit('debug','DIAGNOSTIC',{module:'llm',functionName:'prepare',stage:'SANITIZATION_COMPLETED',
             durationMs:performance.now()-started});
           const docs=buildOutbound(safe,snapshot.view,summary.analysis,summary.validation,contract,!!summary.findings.length,policy,permit?.disclosure ?? allow);
+          if (contract && !docs[1].available) logger?.emit('warn','DIAGNOSTIC',{module:'llm',functionName:'buildOutbound',
+            stage:'SWAGGER_CONTEXT_WITHHELD',errorCode:'SPEC_DISCLOSURE_RESTRICTED',
+            documentBytes:contract.documentBytes,contextBytes:contract.contextBytes,durationMs:performance.now()-started});
           // Also pre-screen the fixed phrases for legacy connector replies.
           stage='STATIC_RECOMMENDATIONS';
           scan(JSON.stringify(recommendations));

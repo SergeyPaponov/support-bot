@@ -1,3 +1,4 @@
+import { type contractSources,resolveContractObject } from './swagger-context.js';
 import { z } from 'zod';
 import { categories, type AnalysisResult } from '../analysis/contracts.js';
 import { checks, states, type Validation } from '../analysis/local-validation.js';
@@ -8,11 +9,26 @@ import type { SanitizedTransactionContext } from '../sanitization/safe-transacti
 
 const field=z.string().regex(/^[A-Za-z][A-Za-z0-9_.-]{0,63}$/).refine(k=>!mandatoryKey(k));
 const detailKind=z.enum(['CODE','MESSAGE','SERVICE']);
-const constraint=z.strictObject({
-  field,type:z.enum(['object','array','string','number','integer','boolean']).optional(),
-  required:z.boolean().optional(),minLength:z.number().int().nonnegative().optional(),
-  maxLength:z.number().int().nonnegative().optional(),minimum:z.number().finite().optional(),maximum:z.number().finite().optional(),
+const count=z.number().int().nonnegative();
+const scalar=z.strictObject({
+  type:z.enum(['object','array','string','number','integer','boolean','null']).optional(),
+  format:z.enum(['int32','int64','float','double','date','date-time','uuid','email','uri','ipv4','ipv6','byte','binary']).optional(),
+  minLength:count.optional(),maxLength:count.optional(),minimum:z.number().finite().optional(),maximum:z.number().finite().optional(),
+  exclusiveMinimum:z.union([z.boolean(),z.number().finite()]).optional(),
+  exclusiveMaximum:z.union([z.boolean(),z.number().finite()]).optional(),multipleOf:z.number().positive().optional(),
+  minItems:count.optional(),maxItems:count.optional(),uniqueItems:z.boolean().optional(),
+  minProperties:count.optional(),maxProperties:count.optional(),nullable:z.boolean().optional(),
+  additionalProperties:z.boolean().optional(),
 });
+const branch=scalar.refine(v=>Object.keys(v).length>0);
+const branches=z.array(branch).min(1).max(8);
+const constraint=scalar.extend({
+  field,parents:z.array(field).min(1).max(4).optional(),required:z.boolean().optional(),items:branch.optional(),
+  allOf:branches.optional(),anyOf:branches.optional(),oneOf:branches.optional(),not:branch.optional(),
+});
+const mediaType=z.enum(['application/json','application/xml','text/xml','text/plain','application/problem+json',
+  'application/problem+xml','application/octet-stream','application/x-www-form-urlencoded','multipart/form-data']);
+const mediaList=z.array(mediaType).min(1).max(16);
 export const permissions = z.strictObject({
   details:z.array(z.strictObject({path:z.string().max(256).regex(/^\/(raw|metadata)\//),kind:detailKind})).max(32).default([]),
   latency:z.boolean().default(false),constraintFields:z.array(field).max(32).default([]),
@@ -46,11 +62,12 @@ export const dataSchema=z.strictObject({
 });
 export const specSchema=z.union([z.strictObject({available:z.literal(false)}), z.strictObject({
   available:z.literal(true),version:z.enum(['SWAGGER_2','OPENAPI_3']),type:z.enum(['object','array']),
+  requestMediaTypes:mediaList.optional(),responseMediaTypes:mediaList.optional(),
   scope:z.enum(['REQUEST_ROOT_ONLY','SELECTED_CONSTRAINTS']),constraints:z.array(constraint).min(1).max(32).optional(),
 })]);
 export type Documents = [z.infer<typeof dataSchema>,z.infer<typeof specSchema>];
 
-type Contract={context:Record<string,unknown>;typePath:string};
+type Contract=NonNullable<ReturnType<typeof contractSources>>;
 function requestStructure({context,typePath}:Contract):Validation['structure'] {
   let schema:unknown=context;
   for (const segment of typePath.split('/').slice(2,-1)) {
@@ -63,6 +80,68 @@ function requestStructure({context,typePath}:Contract):Validation['structure'] {
   return {version:context.swagger==='2.0'?'SWAGGER_2':'OPENAPI_3',type:schema.type,typePath,
     properties:record(schema.properties)?schema.properties:{},
     required:Array.isArray(schema.required)?schema.required.filter((v):v is string=>typeof v==='string'):[]};
+}
+
+// Keep disclosure decisions at original JSON pointers. A partially projected
+// alternative could invert the meaning of oneOf/not, so require whole branches.
+function projectConstraints(contract:Contract,s:NonNullable<Validation['structure']>,fields:string[],
+  permitted:(path:string)=>boolean) {
+  const constraints:z.infer<typeof constraint>[]=[];
+  const names=new Set(fields);
+  const legacy=s.version==='SWAGGER_2';
+  const v31=String(contract.context.openapi).startsWith('3.1.');
+  let remaining=128;
+  function terms(value:Record<string,unknown>,path:string,whole=false) {
+    const result:Record<string,unknown>={};
+    for (const [key,v] of Object.entries(value)) {
+      if (!Object.hasOwn(scalar.shape,key)||!permitted(path+'/'+key)||
+          (key==='nullable'&&(legacy||v31))||(v==='null'&&!v31)||
+          (key.startsWith('exclusive') && (typeof v==='boolean')===v31)||
+          (key==='additionalProperties' && ('properties' in value||'patternProperties' in value))||
+          !scalar.safeParse({[key]:v}).success) {
+        if (whole) return;
+        continue;
+      }
+      result[key]=v;
+    }
+    // Swagger and OAS 3.0 exclusive bounds are modifiers of the same limit.
+    if (!v31) for (const k of ['minimum','maximum']) {
+      const modifier=k==='minimum'?'exclusiveMinimum':'exclusiveMaximum';
+      if (value[modifier]===true && !(modifier in result)) delete result[k];
+      if (!(k in result)) delete result[modifier];
+    }
+    if (whole && Object.keys(result).length!==Object.keys(value).length) return;
+    return Object.keys(result).length?result:undefined;
+  }
+  function visit(properties:Record<string,unknown>,required:unknown,path:string,parents:string[]) {
+    for (const name of names) {
+      if (remaining<=0 || constraints.length>=32) return;
+      if (!Object.hasOwn(properties,name)||!record(properties[name])) continue;
+      remaining--;
+      const origin=path+'/properties/'+name;
+      const resolved=resolveContractObject(contract.context,properties[name],origin,legacy?'definitions':'schemas');
+      const {value:p,path:at}=resolved;
+      if (at!==origin && !permitted(origin+'/$ref')) continue;
+      const item:Record<string,unknown>={...terms(p,at)};
+      if (Array.isArray(required)&&required.includes(name)&&permitted(path+'/required')) item.required=true;
+      for (const k of ['not','items','allOf','oneOf','anyOf']) {
+        const group=p[k],base=at+'/'+k;
+        if (!group||!permitted(base)) continue;
+        if (k==='not'||k==='items') {
+          const branch=record(group)&&terms(group,base,true);
+          if (branch) item[k]=branch;
+        } else if (Array.isArray(group)&&group.length && group.length<=8) {
+          const values=group.map((v,i)=>record(v)&&terms(v,base+'/'+i,true));
+          if (values.every(Boolean)) item[k]=values;
+        }
+      }
+      if (Object.keys(item).length) constraints.push(constraint.parse({field:name,...(parents.length?{parents}:{}),...item}));
+      if (parents.length<4 && record(p.properties) && permitted(at+'/properties'))
+        visit(p.properties,p.required,at,[...parents,name]);
+    }
+  }
+  visit(s.properties,s.required,s.typePath.slice(0,-5),[]);
+  return constraints;
 }
 
 export function buildOutbound(safe:SanitizedTransactionContext, internal:InternalView, result:AnalysisResult,
@@ -132,24 +211,26 @@ export function buildOutbound(safe:SanitizedTransactionContext, internal:Interna
     const rule=ruleFor(policy,path);
     return rule?.action==='allow' && !rule.values;
   };
-  if (!incomplete && allow.structure && s && permitted(s.typePath) &&
+  if (!incomplete && allow.structure && contract && s && permitted(s.typePath) &&
       permitted(s.version==='OPENAPI_3'?'/spec/openapi':'/spec/swagger')) {
-    const root=s.typePath.slice(0,-5);
-    const constraints:z.infer<typeof constraint>[]=[];
-    for (const name of new Set(allow.constraintFields)) {
-      const property=s.properties[name];
-      if (!Object.hasOwn(s.properties,name) || !record(property) || '$ref' in property) continue;
-      const item:z.infer<typeof constraint>={field:name};
-      for (const k of ['type','minimum','maximum','minLength','maxLength'] as const) {
-        if (!permitted(root+'/properties/'+name+'/'+k) || property[k]===undefined) continue;
-        const parsed=constraint.safeParse({field:name,[k]:property[k]});
-        if (parsed.success) Object.assign(item,parsed.data);
+    const media=(entries:Contract['request'])=>{
+      const values=new Set<z.infer<typeof mediaType>>();
+      for (const {value,path} of entries) {
+        const parsed=mediaType.safeParse(value);
+        if (!parsed.success) continue;
+        const rule=ruleFor(policy,path);
+        if (rule?.action==='allow' && (!rule.values || rule.values.includes(parsed.data))) values.add(parsed.data);
       }
-      if (permitted(root+'/required') && s.required.includes(name)) item.required=true;
-      if (Object.keys(item).length>1) constraints.push(item);
+      return values.size?[...values]:undefined;
+    };
+    try {
+      const constraints=projectConstraints(contract,s,allow.constraintFields,permitted);
+      spec={available:true,version:s.version,type:s.type,requestMediaTypes:media(contract.request),
+        responseMediaTypes:media(contract.response),scope:constraints.length?'SELECTED_CONSTRAINTS':'REQUEST_ROOT_ONLY',
+        ...(constraints.length?{constraints}:{})};
+    } catch {
+      limits.add(result.analysisPlan.swagger==='REQUIRED'?'REQUIRED_SPEC_WITHHELD':'SPEC_WITHHELD');
     }
-    spec=constraints.length ? {available:true,version:s.version,type:s.type,scope:'SELECTED_CONSTRAINTS',constraints} :
-      {available:true,version:s.version,type:s.type,scope:'REQUEST_ROOT_ONLY'};
   } else if (result.analysisPlan.swagger!=='NOT_REQUIRED') {
     limits.add(result.analysisPlan.swagger==='REQUIRED'?'REQUIRED_SPEC_WITHHELD':'SPEC_WITHHELD');
   }

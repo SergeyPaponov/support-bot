@@ -23,7 +23,7 @@ const swagger={swagger:'2.0',basePath:'/api',consumes:['application/json'],produ
 test('Swagger 2 keeps only the selected operation and recursive schema closure without mutating input',()=>{
   const original=structuredClone(swagger);
   const result=extract(swagger,{...selector,path:'/api/orders/7?q=1'});
-  assert.deepEqual(JSON.parse(JSON.stringify(result)),{swagger:'2.0',paths:{[route]:{parameters,post}},
+  assert.deepEqual(JSON.parse(JSON.stringify(result)),{swagger:'2.0',consumes:['application/json'],paths:{[route]:{parameters,post:{...post,produces:[]}}},
     definitions:{Root:rules,Child:{allOf:[ref('Root')]}}});
   assert.deepEqual(swagger,original);
   assert.notEqual(result?.paths,swagger.paths);

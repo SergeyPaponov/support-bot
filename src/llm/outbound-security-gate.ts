@@ -71,7 +71,11 @@ export function checkWire(body:unknown,expected:Documents,scan:(text:string,stru
   scan(wire.text);
   for (const text of decoded) scan(text,true);
   for (const detail of data.details ?? []) scan(String(detail.value));
-  if (spec.available && spec.constraints) scan(JSON.stringify(spec.constraints));
+  if (spec.available) {
+    if (spec.constraints) scan(JSON.stringify(spec.constraints));
+    for (const media of [...spec.requestMediaTypes??[],...spec.responseMediaTypes??[]]) scan(media);
+    if ((spec.scope==='SELECTED_CONSTRAINTS')!==!!spec.constraints) throw new TypeError();
+  }
   const ids=new Set(data.timeline.map(e=>e.id));
   const refs=new Set(data.evidence.map(e=>e.ref));
   if ((spec.available && !data.timeline.some(e=>e.source==='APIC' && e.step==='APIC_TRANSACTION' &&
