@@ -52,8 +52,9 @@ test('unsafe, missing, malformed, excessive and ambiguous selections are omitted
 
 const grants=['/spec/**/content/application~1json','/spec/**/content/application~1problem+json','/spec/consumes/0',
   '/spec/**/minItems','/spec/**/items','/spec/**/format','/spec/**/anyOf','/spec/**/nested/properties'];
-async function wire(document:unknown,paths=grants,path='/submit',structure=true,status=400) {
+async function wire(document:unknown,paths=grants,path='/submit',structure=true,status=400,exactSpecRules=false) {
   const policy=loadPolicy();
+  if (exactSpecRules) policy.rules=policy.rules.filter(rule=>!rule.path.startsWith('/spec/'));
   for (const path of paths) policy.rules.push({path,action:'allow'});
   const id='synthetic-transaction-123';
   const row={index:'api',global_transaction_id:id,status_code:status,api_name:'demo',api_version:'v1',request_method:'POST',
@@ -135,4 +136,23 @@ test('extraction diagnostics distinguish unavailable, reference and policy decis
     assert.ok(r && r.durationMs>=0 && r.documentBytes>=0 && r.contextBytes>=0,stage);
   }
   assert.doesNotMatch(JSON.stringify(records),/PRIVATE|assembly|\/submit|synthetic-transaction/);
+});
+
+test('MEDIUM-01 inherited body uses original permission pointers after a preceding override',async()=>{
+  const query={in:'query',name:'page',type:'integer'};
+  const document={...legacy,paths:{'/submit':{parameters:[query,body],
+    post:{parameters:[{...query,minimum:1}]}}}};
+  const original='/spec/paths/~1submit/parameters/1/schema';
+  const compact='/spec/paths/~1submit/parameters/0/schema';
+  const send=(root:string,field:string)=>wire(document,
+    ['/spec/swagger',root+'/type',field+'/properties/items/minItems'],'/submit',true,400,true);
+  const denied=await send(compact,compact);
+  assert.deepEqual(denied.contract,{available:false});
+  const approved=await send(original,original);
+  assert.deepEqual(approved.contract,{available:true,version:'SWAGGER_2',type:'object',
+    scope:'SELECTED_CONSTRAINTS',constraints:[{field:'items',minItems:2}]});
+  const wrongField=await send(original,compact);
+  assert.deepEqual(wrongField.contract,{available:true,version:'SWAGGER_2',type:'object',scope:'REQUEST_ROOT_ONLY'});
+  assert.deepEqual(approved.summary,denied.summary);
+  assert.deepEqual(approved.summary,wrongField.summary);
 });

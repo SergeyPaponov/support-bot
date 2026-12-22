@@ -68,14 +68,7 @@ export const specSchema=z.union([z.strictObject({available:z.literal(false)}), z
 export type Documents = [z.infer<typeof dataSchema>,z.infer<typeof specSchema>];
 
 type Contract=NonNullable<ReturnType<typeof contractSources>>;
-function requestStructure({context,typePath}:Contract):Validation['structure'] {
-  let schema:unknown=context;
-  for (const segment of typePath.split('/').slice(2,-1)) {
-    const key=segment.replaceAll('~1','/').replaceAll('~0','~');
-    if (Array.isArray(schema)) schema=schema[Number(key)];
-    else if (record(schema) && Object.hasOwn(schema,key)) schema=schema[key];
-    else return;
-  }
+function requestStructure({context,schema,typePath}:Contract):Validation['structure'] {
   if (!record(schema) || (schema.type!=='object' && schema.type!=='array')) return;
   return {version:context.swagger==='2.0'?'SWAGGER_2':'OPENAPI_3',type:schema.type,typePath,
     properties:record(schema.properties)?schema.properties:{},

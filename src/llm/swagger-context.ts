@@ -245,5 +245,7 @@ export function contractSources(context:ObjectMap,original:ObjectMap,method:stri
   if (!record(schema)) return;
   const root=resolveContractObject(context,schema,location,legacy?'definitions':'schemas');
   if (root.value.type!=='object' && root.value.type!=='array') return;
-  return {context,typePath:root.path+'/type',request,response};
+  // Path-level overrides can compact the extracted parameter array. Keep the
+  // resolved schema paired with its original policy pointer.
+  return {context,schema:root.value,typePath:root.path+'/type',request,response};
 }
