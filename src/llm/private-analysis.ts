@@ -1,3 +1,4 @@
+import { startTask, skipTask, observeStep } from '../observability/tracing.js';
 import { parseApiReference } from '../api-identity.js';
 import { record } from '../sanitization/validation.js';
 import { contractSources,extractSwaggerContext } from './swagger-context.js';
@@ -46,11 +47,15 @@ type Permit=ReturnType<typeof LlmRelease.requireTest>;
 function contractForLLM(snapshot:InternalSnapshot,text:string|undefined,limits:Policy['limits'],validation:Validation,analysis:AnalysisResult) {
   const apic=snapshot.context.apicTransactions;
   const event=apic.length===1?snapshot.context.timeline.find(e=>e.id===apic[0]!.eventId):undefined;
-  if (!event || event.statusCertainty!=='CONFIRMED' || (event.httpStatus!==400 && event.httpStatus!==422)) return;
+  if (!event || event.statusCertainty!=='CONFIRMED' || (event.httpStatus!==400 && event.httpStatus!==422)) {
+    skipTask('llm','contractForLLM','SWAGGER_EXTRACTION','NO_ELIGIBLE_CONFIRMED_STATUS');
+    return;
+  }
   const started=performance.now(),documentBytes=Buffer.byteLength(text??'');
   function log(stage:string,errorCode?:string,contextBytes=0) {
     getLogger()?.emit(errorCode?'warn':'debug','DIAGNOSTIC',{module:'llm',functionName:'extractSwaggerContext',
-      stage,errorCode,documentBytes,contextBytes,durationMs:performance.now()-started});
+      stage,errorCode,documentBytes,contextBytes,taskName:'SWAGGER_EXTRACTION',
+      outcome:errorCode?'partial':stage.endsWith('_STARTED')?'started':'completed',durationMs:performance.now()-started});
   }
   const unavailable=(code:string)=>{
     log(code==='SWAGGER_REFERENCE_UNRESOLVED'?code:'SWAGGER_CONTEXT_UNAVAILABLE',code);
@@ -123,15 +128,26 @@ export function beginFinalAnalysis(server:Config,policy:Policy,mapping:Options['
   text:string,id:string,rules:unknown,fetcher:Fetch) {
   const options={server:Object.freeze({...server}),mapping:Object.freeze({...mapping}),
     policy:immutable(validatePolicy(policy))};
-  const snapshot=normalizeInternal(text,id,options.mapping,options.policy.limits,[],options.server.APIC_TRANSACTION_FIELD);
+  const snapshot=observeStep('analysis','normalizeInternal','NORMALIZATION',()=>
+    normalizeInternal(text,id,options.mapping,options.policy.limits,[],options.server.APIC_TRANSACTION_FIELD));
   let analysis:AnalysisResult;
-  try { analysis=immutable(analyzeTransaction(snapshot.view,rules)); }
+  try { analysis=observeStep('analysis','analyzeTransaction','DETERMINISTIC_ANALYSIS',()=>
+    immutable(analyzeTransaction(snapshot.view,rules))); }
   catch { throw failure('ANALYSIS_FAILED'); }
   let finalized=false;
   async function finish(spec?:string) {
     if (finalized) throw failure();
     finalized=true;
-    const validation=await localValidation(snapshot,analysis.analysisPlan,spec,options.policy.limits);
+    const validated=startTask('analysis','localValidation','CONTRACT_VALIDATION');
+    let validation:Validation;
+    try {
+      validation=await localValidation(snapshot,analysis.analysisPlan,spec,options.policy.limits);
+      validated(validation.limitation?'partial':analysis.analysisPlan.swagger==='NOT_REQUIRED'?'skipped':'completed',
+        validation.limitation ?? validation.status);
+    } catch (error) {
+      validated('failed','ANALYSIS_FAILED');
+      throw error;
+    }
     const mismatch=accountMismatch(snapshot);
     let consumed=false;
     async function enrich() {
@@ -164,8 +180,21 @@ function privateFlow(options:Options,fetcher:Fetch,verified?:Verified) {
   type Pending={permit?:Permit;body:string; guard:Registry; refs:Set<string>};
   const requests=new WeakMap<ApprovedRequest,Pending>();
 
+  function authorize(stage:string) {
+    const done=startTask('llm','requireTest',stage);
+    try {
+      const permit=LlmRelease.requireTest(server,policy);
+      done('completed');
+      return permit;
+    } catch (error) {
+      getLogger()?.metrics.blockLlm();
+      done('blocked','LLM_RELEASE_PENDING');
+      throw error;
+    }
+  }
+
   async function analyze(text:string,id:string,spec?:string):Promise<InternalAnalysisResult> {
-    const permit=testMode ? LlmRelease.requireTest(server,policy) : undefined;
+    const permit=testMode ? authorize('LLM_RELEASE') : undefined;
     try {
       if (permit && (server.SPLUNK_INDEX_APIC!==mapping.SPLUNK_INDEX_APIC ||
           server.SPLUNK_INDEX_ACE!==mapping.SPLUNK_INDEX_ACE || !permit.field || permit.endpoint!==url)) throw failure();
@@ -207,6 +236,8 @@ function privateFlow(options:Options,fetcher:Fetch,verified?:Verified) {
         }
       }
       sessions.set(handle,{permit,snapshot:disclosure,summary,contract:contractForLLM(snapshot,spec,policy.limits,validation,analysis),tokens});
+      const settle=getLogger()?.settleOutput;
+      if (settle) await settle();
       return handle;
     } catch { throw failure('INTERNAL_ANALYSIS_BLOCKED'); }
   }
@@ -227,11 +258,13 @@ function privateFlow(options:Options,fetcher:Fetch,verified?:Verified) {
     try {
       if (!state) throw failure();
       const {snapshot,summary,contract,tokens,permit}=state;
-      logger?.emit('debug','DIAGNOSTIC',{module:'llm',functionName:'prepare',stage:'SANITIZATION_STARTED'});
+      logger?.emit('debug','DIAGNOSTIC',{module:'llm',functionName:'prepare',stage:'SANITIZATION_STARTED',outcome:'started'});
       const pending=withDisclosure({policy,config:server,tokens,context:snapshot.context,evidence:snapshot.evidence},
         (safe,scan,retain)=>{
           logger?.emit('debug','DIAGNOSTIC',{module:'llm',functionName:'prepare',stage:'SANITIZATION_COMPLETED',
+            outcome:safe.sanitizationReport.detailsWithheld?'partial':'completed',
             durationMs:performance.now()-started});
+          stage='CONTEXT_PROJECTION';
           const docs=buildOutbound(safe,snapshot.view,summary.analysis,summary.validation,contract,!!summary.findings.length,policy,permit?.disclosure ?? allow);
           if (contract && !docs[1].available) logger?.emit('warn','DIAGNOSTIC',{module:'llm',functionName:'buildOutbound',
             stage:'SWAGGER_CONTEXT_WITHHELD',errorCode:'SPEC_DISCLOSURE_RESTRICTED',
@@ -240,6 +273,7 @@ function privateFlow(options:Options,fetcher:Fetch,verified?:Verified) {
           stage='STATIC_RECOMMENDATIONS';
           scan(JSON.stringify(recommendations));
           stage='OUTBOUND_WIRE';
+          logger?.emit('debug','DIAGNOSTIC',{module:'llm',functionName:'prepare',stage,outcome:'started'});
           const body=checkWire(serializeRequest(docs,maximum),docs,scan,maximum);
           stage='RESPONSE_GUARD';
           guard=retain();
@@ -254,15 +288,16 @@ function privateFlow(options:Options,fetcher:Fetch,verified?:Verified) {
           return {body,guard,refs,permit};
         });
       const request=ticket<ApprovedRequest>();
-      logger?.emit('info','LLM_GATE_DECISION',{module:'llm',functionName:'prepare',status:'APPROVED',
+      logger?.emit('info','LLM_GATE_DECISION',{module:'llm',functionName:'prepare',stage:'OUTBOUND_WIRE',outcome:'completed',status:'APPROVED',
         eventCount:snapshot.view.timeline.length,durationMs:performance.now()-started});
       requests.set(request,pending);
       return request;
     } catch {
       guard?.clear();
+      logger?.metrics.blockLlm();
       logger?.emit('debug','DIAGNOSTIC',{module:'llm',functionName:'prepare',stage,
         reasonCode:'OUTBOUND_BLOCKED',durationMs:performance.now()-started});
-      logger?.emit('warn','LLM_GATE_DECISION',{module:'llm',functionName:'prepare',status:'BLOCKED',
+      logger?.emit('warn','LLM_GATE_DECISION',{module:'llm',functionName:'prepare',stage:'OUTBOUND_DISCLOSURE',outcome:'blocked',status:'BLOCKED',
         errorCode:'OUTBOUND_BLOCKED',durationMs:performance.now()-started});
       throw failure();
     } finally { if (state) state.tokens.length=0; }
@@ -277,11 +312,14 @@ function privateFlow(options:Options,fetcher:Fetch,verified?:Verified) {
     const started=performance.now();
     let status:number|undefined;
     let reason='LLM_CONNECTOR_UNAVAILABLE';
+    let finishRequest:ReturnType<NonNullable<typeof logger>['metrics']['llm']>|undefined;
+    let validated:ReturnType<typeof startTask>|undefined;
     let tooLarge=false;
     try {
-      if (permit) LlmRelease.requireTest(server,policy);
+      if (permit) authorize('LLM_RELEASE_RECHECK');
       else LlmRelease.requireApproval(fetcher,url);
-      if (permit) logger?.emit('info','LLM_REQUEST_STARTED',{module:'llm',method:'POST',url});
+      finishRequest=logger?.metrics.llm();
+      if (permit) logger?.emit('info','LLM_REQUEST_STARTED',{module:'llm',functionName:'send',stage:'TRANSPORT',outcome:'started',method:'POST',url});
       const text=await requestText(fetcher,'LLM connector',url,{method:'POST',body,
         headers:{authorization:permit ? server.LLM_API_KEY : 'Bearer '+server.LLM_API_KEY,'content-type':'application/json'}},timeout,{
         onResponse:value=>{status=value;},logResponseBody:false,maxResponseBytes:6*maximum+65536,oversizedCode:'LLM_RESPONSE_TOO_LARGE',
@@ -298,6 +336,7 @@ function privateFlow(options:Options,fetcher:Fetch,verified?:Verified) {
           return failure('LLM_FAILED');
         },
       });
+      validated=startTask('llm','validateResponse','LLM_RESPONSE_VALIDATION');
       reason='LLM_INVALID_ENVELOPE';
       const payload=parseStructured(text,false,4,16);
       if (payload && typeof payload==='object' && Object.hasOwn(payload,'error')) reason='LLM_CONNECTOR_ERROR';
@@ -315,14 +354,20 @@ function privateFlow(options:Options,fetcher:Fetch,verified?:Verified) {
         if (guard.containsProtected(output)) throw failure();
       } else output=protectAnalysis(parsed,refs,guard);
       if (Buffer.byteLength(output)>maximum) { tooLarge=true; throw failure(); }
-      if (permit) logger?.emit('info','LLM_REQUEST_COMPLETED',{module:'llm',functionName:'validateResponse',
+      validated('completed');
+      finishRequest?.('completed');
+      if (permit) logger?.emit('info','LLM_REQUEST_COMPLETED',{module:'llm',functionName:'validateResponse',outcome:'completed',
         status,durationMs:performance.now()-started});
       return output;
     } catch (error) {
+      finishRequest?.('failed');
+      validated?.('blocked',tooLarge?'LLM_RESPONSE_TOO_LARGE':reason);
+      if (reason==='LLM_RESPONSE_REJECTED') logger?.metrics.blockLlm();
       if (tooLarge) logger?.emit('warn','LLM_RESPONSE_LIMIT',{errorCode:'LLM_RESPONSE_TOO_LARGE',limitBytes:maximum});
       const pendingRelease=error instanceof ServiceError && error.code==='LLM_RELEASE_PENDING';
       if (pendingRelease) throw error;
-      if (permit) logger?.emit('warn','LLM_REQUEST_FAILED',{module:'llm',status,
+      if (permit) logger?.emit('warn','LLM_REQUEST_FAILED',{module:'llm',status,outcome:'failed',
+        stage:validated?'LLM_RESPONSE_VALIDATION':'TRANSPORT',
         durationMs:performance.now()-started,errorCode:tooLarge?'LLM_RESPONSE_TOO_LARGE':reason});
       throw failure(tooLarge?'LLM_RESPONSE_TOO_LARGE':'LLM_FAILED');
     }

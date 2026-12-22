@@ -1,3 +1,4 @@
+import { createMetrics } from './observability/metrics.js';
 import pino from 'pino';
 import { randomUUID } from 'node:crypto';
 import { writeSync } from 'node:fs';
@@ -11,7 +12,7 @@ import { diagnosticErrorCode, ERROR_DIAGNOSTICS, errorProperties, hasPrivateHttp
 import { BoundedLogTransport, type RotatingFileWriter } from './observability/transport.js';
 
 const lifecycleEvents = ['startup', 'ready', 'startup_failed', 'shutdown_started', 'shutdown_completed', 'shutdown_timeout', 'analysis_completed', 'analysis_failed'];
-const events = new Set([...lifecycleEvents, 'FUNCTION_ENTER', 'FUNCTION_EXIT', 'FUNCTION_ERROR', 'HTTP_REQUEST_IN', 'HTTP_RESPONSE_OUT',
+const events = new Set([...lifecycleEvents, 'TASK_STARTED', 'TASK_FINISHED', 'UPSTREAM_CAUSE', 'FUNCTION_ENTER', 'FUNCTION_EXIT', 'FUNCTION_ERROR', 'HTTP_REQUEST_IN', 'HTTP_RESPONSE_OUT',
   'HTTP_REQUEST_ERROR', 'HTTP_REQUEST_ABORTED', 'HTTP_REQUEST_OUT', 'HTTP_RESPONSE_IN', 'HTTP_UPSTREAM_ERROR',
   'HTTP_RESPONSE_BODY_IN', 'HTTP_RESPONSE_BODY_OUT', 'HTTP_BODY_TRUNCATED', 'HTTP_BODY_OMITTED', 'LLM_RESPONSE_LIMIT', 'APPLICATION_FATAL', 'DIAGNOSTIC',
   'LLM_REQUEST_STARTED', 'LLM_REQUEST_COMPLETED', 'LLM_REQUEST_FAILED', 'LLM_REQUEST_BLOCKED',
@@ -47,6 +48,27 @@ export function safeErrorCode(error: unknown): string {
 export type Logger = ReturnType<typeof createLogger>;
 export type PreparedBody = { body?: unknown; originalBytes?: number; loggedBytes?: number; truncated?: boolean; bodyOmittedReason?: string };
 
+// Only consume the already masked Pino line. Escape terminal control characters
+// and keep even stack traces and multiline bodies on a single physical line.
+function pretty(line: string) {
+  const {timestamp, level, event, module, upstreamService, durationMs, ...fields} = JSON.parse(line);
+  const text = (v: unknown) => typeof v === 'string'
+    ? JSON.stringify(v).slice(1, -1).replace(/[\u007f-\u009f\u2028\u2029]/g, '?') : JSON.stringify(v);
+  const component = upstreamService ?? module ?? fields.interface ?? 'service';
+  const label = fields.taskName && event.startsWith('TASK_')
+    ? text(fields.taskName).replaceAll('_', ' ').toLowerCase()+' '+text(fields.outcome)
+    : event.toLowerCase().replaceAll('_', ' ');
+  if (fields.taskName && event.startsWith('TASK_')) {
+    delete fields.stage;
+    delete fields.taskName;
+    delete fields.outcome;
+  }
+  const details = Object.entries(fields).filter(([,v]) => v != null).map(([k,v]) => text(k)+'='+text(v));
+  if (typeof durationMs === 'number') details.unshift(Math.round(durationMs*10)/10+'ms');
+  return [timestamp.slice(11,23)+' '+level.toUpperCase().padEnd(5)+' ['+text(component)+'] '+label,
+    ...details].join(' | ').replace(/[\u007f-\u009f\u2028\u2029]/g, '?')+'\n';
+}
+
 export function createLogger(options: {
   config?: Partial<LoggingConfig>; knownSecrets?: string[];
   stdout?: (line: string) => void | Promise<void>; stderr?: (line: string) => void;
@@ -64,7 +86,17 @@ export function createLogger(options: {
   const stdout = options.stdout ?? ((line: string) => new Promise<void>((resolve, reject) => {
     process.stdout.write(line, error => error ? reject(error) : resolve());
   }));
-  const transport = new BoundedLogTransport(config, stdout, fallback, options.fileWriter);
+  const consoleSink = config.LOG_FORMAT === 'pretty' ? (line: string) => {
+    let output: string;
+    try { output = pretty(line); } catch { output = line; }
+    return stdout(output);
+  } : stdout;
+  let synchronous = !!options.stdout && config.LOG_DESTINATION === 'stdout';
+  const transport = new BoundedLogTransport(config, line => {
+    const pending = consoleSink(line);
+    if (pending) synchronous = false;
+    return pending;
+  }, fallback, options.fileWriter);
   const core = pino({ level: config.LOG_LEVEL, base: null, timestamp: false, formatters: { level: label => ({ level: label }) } }, transport);
   const prepared = new WeakSet<object>();
   let closing: Promise<void> | undefined;
@@ -92,6 +124,13 @@ export function createLogger(options: {
       const data: Record<string, unknown> = Object.create(null);
       for (const [key, descriptor] of descriptors.slice(0, 128)) data[key] = 'value' in descriptor ? descriptor.value : omission('unsafe-accessor');
       if (descriptors.length > 128) data.metadataOmittedReason = 'field-count-limit';
+      if (event.startsWith('SPLUNK_SEARCH_') && events.has(event)) {
+        data.module = 'splunk';
+        data.functionName = 'searchSplunk';
+        data.stage = 'SPLUNK_SEARCH';
+        data.outcome = event === 'SPLUNK_SEARCH_STARTED' ? 'started' :
+          event === 'SPLUNK_SEARCH_FAILED' ? 'failed' : 'completed';
+      }
       const internalRequestId = data.internalRequestId;
       delete data.internalRequestId;
       delete data.level; // Pino owns the level field; metadata cannot create a duplicate/spoof it.
@@ -142,7 +181,7 @@ export function createLogger(options: {
     freeze(result); prepared.add(result); return result;
   }
   return {
-    config,
+    config, metrics: createMetrics(),
     enabled: (level: LogLevel) => !closing && core.isLevelEnabled(level),
     emit: write,
     prepareBody,
@@ -162,6 +201,17 @@ export function createLogger(options: {
         write(level, safeEvent, { internalRequestId: requestId, interface: channel === 'REST' ? channel : 'process',
           durationMs: Math.max(0, Math.round(now() - started)), outcome: safeOutcome, errorCode: errorCode === null && level === 'info' ? null : allowedCode(errorCode) });
       } };
+    },
+    // The queue yields between even synchronous writes. Make these observable at
+    // async boundaries without waiting on files, process stdout or backpressure.
+    get settleOutput() {
+      if (!synchronous) return undefined;
+      return async () => {
+        let limit: NodeJS.Immediate | undefined;
+        try {
+          await Promise.race([transport.flush(), new Promise<void>(resolve => { limit = setImmediate(resolve); })]);
+        } finally { if (limit) clearImmediate(limit); }
+      };
     },
     flush: () => transport.flush(),
     close(timeoutMs = 1000) {

@@ -55,9 +55,39 @@ npm run dev
 
 Сборка: `npm run build`, запуск сборки: `npm start`. Проверки: `npm run typecheck` и `npm test`. Публичный `GET /healthz` проверяет только работу HTTP-процесса. Публичный `GET /readyz` возвращает 200 после локальной инициализации и открытия listener, 503 при инициализации или draining. Доступность внешних систем эти endpoints не подтверждают.
 
+### WP7.6 — диагностика и метрики
+
+Для локальной отладки задайте переменные окружения перед запуском процесса.
+
+```dotenv
+LOG_LEVEL=debug
+LOG_FORMAT=pretty
+LOG_DESTINATION=both
+LOG_FUNCTION_TRACE=true
+LOG_INCLUDE_STACK=true
+LOG_HTTP_BODY=none
+```
+
+`LOG_FORMAT` принимает `json` (по умолчанию) или `pretty`. Форматирование консоли выполняется после маскирования и ограничения размера записи. Файлы всегда содержат JSON Lines. При отказе файлового назначения резервный stdout использует выбранный формат. Аварийные сообщения самого логгера остаются JSON в stderr. Для OpenShift и Splunk используйте `LOG_FORMAT=json`, `LOG_DESTINATION=stdout`, `LOG_LEVEL=info` и `LOG_HTTP_BODY=none`. Изменения применяются при перезапуске. При `LLM_MODE=test` требуется `LOG_HTTP_BODY=none`.
+
+Сопоставляйте события по серверному `requestId` и вложенным `spanId` / `parentSpanId`. Для полного разбора этапов включите debug. `LOG_FUNCTION_TRACE` управляет трассировкой функций. События задач и решений безопасности формируются независимо от этого флага. Для TASK_FINISHED проверяйте stage, outcome, reasonCode и durationMs. При partial детерминированный отчёт содержит ограничения. Плановое отключение LLM само по себе не делает отчёт частичным. Результат FAILED у проверки контракта означает обнаруженное нарушение, даже если сама проверка выполнена успешно. SWAGGER_CONTEXT_WITHHELD означает отсутствие доступа к контексту контракта. Блокировку отправки определяйте по LLM_GATE_DECISION или LLM_REQUEST_BLOCKED. Для закрытых транспортов UPSTREAM_CAUSE сохраняет известный безопасный код перед преобразованием ошибки, HTTP_UPSTREAM_ERROR содержит mappedCode. Необработанные сообщения приватных транспортов не выводятся.
+
+Метрики доступны внутри процесса через `logger.metrics.snapshot()` и сбрасываются при создании нового экземпляра логгера. Публичного маршрута нет. Уровень логирования не влияет на счётчики.
+
+| Группа | Что учитывается |
+| --- | --- |
+| http | Входящие запросы, включая probes, отказы парсера и разрывы соединений |
+| analysis | Вызовы обработчика после аутентификации, разбора JSON и допуска lifecycle, включая проверку полей |
+| upstream | Каждая попытка requestText, включая повторы APIC, до окончания чтения и проверки транспорта |
+| llm | Разрешённые попытки коннектора до завершения проверки ответа, также входят в upstream |
+| llmSecurityBlocks | Отказы выпуска, исходящей проверки и защиты ответа. Отказ ответа также считается ошибкой вызова |
+| uptimeSeconds | Время работы процесса в секундах |
+
+Для каждой группы операций доступны requests, active, completed, partial и failed. В durationMs сохраняются count, sum, min, max и непересекающиеся buckets с верхними границами upperBounds в миллисекундах. Последняя корзина включает значения выше 60000 мс. Снимок не содержит историю запросов, URL или идентификаторы.
+
 ### WP3.1: structured logging и lifecycle
 
-Центральный Pino logger пишет JSONL одновременно в stdout и `./logs/support-bot.log`. По умолчанию `LOG_LEVEL=debug`, `LOG_FUNCTION_TRACE=true`, `LOG_HTTP_BODY=all`. Записи содержат UTC `timestamp`, строковый `level`, `event`, серверный UUID `requestId`, а вложенные операции — `spanId`/`parentSpanId` и monotonic `durationMs`. Lifecycle/analysis сохраняют `interface`, `outcome`, safe `errorCode`. `X-Request-Id` возвращается клиенту; внешний ID не принимается. AsyncLocalStorage связывает REST, Analytics, Management, sanitization entry points и LLM. Все уровни идут в настроенные destinations; stderr используется только для безопасных диагностик logger. Тела входящих запросов и исходящих запросов к LLM не логируются.
+По умолчанию центральный Pino logger пишет JSONL одновременно в stdout и `./logs/support-bot.log`. По умолчанию `LOG_LEVEL=debug`, `LOG_FUNCTION_TRACE=true`, `LOG_HTTP_BODY=all`. Записи содержат UTC `timestamp`, строковый `level`, `event`, серверный UUID `requestId`, а вложенные операции — `spanId`/`parentSpanId` и monotonic `durationMs`. Lifecycle/analysis сохраняют `interface`, `outcome`, safe `errorCode`. `X-Request-Id` возвращается клиенту; внешний ID не принимается. AsyncLocalStorage связывает REST, Analytics, Management, sanitization entry points и LLM. Все уровни идут в настроенные destinations; stderr используется только для безопасных диагностик logger. Тела входящих запросов и исходящих запросов к LLM не логируются.
 
 Logging masker использует точные имена чувствительных полей с поддержкой регистра/camelCase/snake_case/kebab-case. Значения `token`, `access_token`, `authorization`, `user`/`username`, `password`, `client_secret`, cookies и других credentials заменяются на `***MASKED***`; защита персональных и банковских полей сохранена. `token_type`, `token_count`, `max_tokens`, `expires_in`, `authorization_status`, `errorCode` и `errorMessage` не скрываются по подстроке имени. URL сохраняют исходные protocol, hostname, явный port, path и безопасные query parameters; меняются только явно чувствительные значения/userinfo. Raw transaction ID остаётся скрытым, `transactionRef` — HMAC с ключом текущего процесса. Pattern-Aware Sanitization не меняется и не используется для логов.
 

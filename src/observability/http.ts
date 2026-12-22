@@ -10,6 +10,7 @@ export function logHttpParserErrors(server: Server, logger: Logger) {
   server.on('clientError', (error: Error & { code?: string }, socket) => {
     if (seen.has(socket)) { socket.destroy(); return; }
     seen.add(socket);
+    logger.metrics.http()('failed');
     runWithLogContext(logger, () => {
       const metadata = { direction: 'incoming', method: 'UNKNOWN', path: '/', url: '/' };
       logger.emit('info', 'HTTP_REQUEST_IN', metadata);
@@ -29,6 +30,7 @@ export function logHttpParserErrors(server: Server, logger: Logger) {
 /** First middleware, before probes/auth/body parsing. Never captures request bodies. */
 export function incomingHttp(logger: Logger, secrets: string[]) {
   return (req: Request, res: Response, next: NextFunction) => {
+    const finishHttp = logger.metrics.http();
     const context = createLogContext(logger, secrets), started = performance.now();
     const method = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'].includes(req.method) ? req.method : 'OTHER';
     const metadata = { direction: 'incoming', method, path: req.path, url: req.originalUrl };
@@ -47,6 +49,7 @@ export function incomingHttp(logger: Logger, secrets: string[]) {
     res.setHeader('X-Request-Id', context.requestId);
     res.once('finish', () => withLogContext(context, () => {
       if (finished) return; finished = true;
+      finishHttp(res.statusCode >= 400 ? 'failed' : 'completed');
       const status = res.statusCode, durationMs = performance.now() - started;
       logger.emit('info', 'HTTP_RESPONSE_OUT', { ...metadata, status, durationMs });
       if (status >= 400) logger.emit(status >= 500 ? 'error' : 'warn', 'HTTP_REQUEST_ERROR', { ...metadata, status, durationMs,
@@ -58,6 +61,7 @@ export function incomingHttp(logger: Logger, secrets: string[]) {
     }));
     const aborted = () => withLogContext(context, () => {
       if (finished) return; finished = true;
+      finishHttp('failed');
       logger.emit('warn', 'HTTP_REQUEST_ABORTED', { ...metadata, status: null, durationMs: performance.now() - started });
     });
     req.once('aborted', aborted); res.once('close', aborted);

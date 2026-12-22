@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 const bool = z.preprocess(v => v === 'true' ? true : v === 'false' ? false : v, z.boolean());
 export const loggingConfigSchema = z.object({
+  LOG_FORMAT: z.enum(['json', 'pretty']).default('json'),
   LOG_LEVEL: z.enum(['trace', 'debug', 'info', 'warn', 'error', 'fatal']).default('debug'),
   LOG_DESTINATION: z.enum(['stdout', 'file', 'both']).default('both'),
   LOG_DIR: z.string().min(1).default('./logs'),

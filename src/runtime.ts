@@ -9,7 +9,7 @@ import { installShutdown } from './shutdown.js';
 import { parseDisclosure } from './llm/test-release-config.js';
 import { LoggingConfigError } from './observability/config.js';
 import { runWithLogContext, setDefaultLogger } from './observability/context.js';
-import { traceFunction } from './observability/tracing.js';
+import { traceFunction, startTask } from './observability/tracing.js';
 import { logHttpParserErrors } from './observability/http.js';
 
 /** Shared production bootstrap. A logger/configuration failure never prints raw errors. */
@@ -28,10 +28,12 @@ export function startRuntime() {
   return runWithLogContext(logger, () => {
     const startup = logger.operation('process');
     startup.log('startup', 'started');
+    const started = performance.now();
+    let endTask: ReturnType<typeof startTask> | undefined;
     try {
       const report=(status:string,fields:Record<string,unknown>={})=>logger.emit('info','DIAGNOSTIC',
         {module:'config',functionName:'startRuntime',status,...fields});
-      report('CONFIGURATION_LOADING');
+      report('CONFIGURATION_LOADING',{outcome:'started'});
       const config = traceFunction('config', 'readConfig', readConfig)(env);
       const ready=validateRuntime(config);
       const splunkTls={client:'Splunk',environment:config.APP_ENV,tlsVerify:config.SPLUNK_TLS_VERIFY,
@@ -43,13 +45,15 @@ export function startRuntime() {
         try { parseDisclosure(config.LLM_TEST_DISCLOSURE); }
         catch { throw new ConfigurationError(['LLM_TEST_DISCLOSURE']); }
       }
+      report('CONFIGURATION_VALIDATED',{outcome:'completed',durationMs:performance.now()-started});
+      endTask = startTask('runtime','startRuntime','INITIALIZE_COMPONENTS',true);
       const lifecycle = new Lifecycle();
       const app = traceFunction('runtime', 'createApp', createApp)(config, undefined, { lifecycle, logger });
-      report('CONFIGURATION_VALIDATED');
+      endTask('completed');
       // Only origins are logged. Selectors, query strings and credentials stay private.
       const origin=(url?:string)=>url ? new URL(url).origin : undefined;
       report('APPLICATION_CONFIGURATION_SUMMARY',{
-        environment:config.APP_ENV,logLevel:config.LOG_LEVEL,mode:config.LLM_MODE,
+        environment:config.APP_ENV,logLevel:config.LOG_LEVEL,logFormat:config.LOG_FORMAT,mode:config.LLM_MODE,
         splunk:origin(config.SPLUNK_HOSTNAME),analytics:origin(config.APIC_PLATFORM_URL),
         management:origin(config.APIC_SPEC_URL_TEMPLATE),authentication:origin(config.APIC_TOKEN_URL),
         connector:config.LLM_MODE==='test'?origin(connectorUrl(config)):undefined,
@@ -59,6 +63,7 @@ export function startRuntime() {
         pageSize:config.APIC_PAGE_SIZE,shutdownMs:config.SHUTDOWN_TIMEOUT_MS,analysisEnabled:ready,
       });
       if (!ready) logger.emit('warn','DIAGNOSTIC',{module:'config',errorCode:'SPLUNK_CONFIG',status:'HEALTH_ONLY'});
+      endTask = startTask('runtime','startRuntime','HTTP_LISTEN',true);
       const server = createServer(app);
       logHttpParserErrors(server, logger);
       let fatal = false;
@@ -72,19 +77,22 @@ export function startRuntime() {
       process.on('uncaughtException', fatalError);
       process.on('unhandledRejection', fatalError);
       server.once('error', error => {
+        endTask?.('failed','STARTUP_FAILED');
         lifecycle.drain(); shutdown.dispose();
         process.off('uncaughtException', fatalError); process.off('unhandledRejection', fatalError);
         logger.emit('fatal', 'startup_failed', { errorCode: 'STARTUP_FAILED', error });
         void logger.close(1000).then(() => { process.exitCode = 1; });
       });
       server.listen(config.PORT, config.HOST, () => {
+        endTask?.('completed');
         if (ready && lifecycle.markReady()) startup.log('ready', 'success');
       });
       return server;
     } catch (error) {
+      endTask?.('failed','STARTUP_FAILED');
       const parameters=error instanceof ConfigurationError ? error.parameters :
         error instanceof Error && error.message==='Invalid or unreadable sanitization policy' ? ['DATA_POLICY_FILE'] : undefined;
-      if (parameters) logger.emit('error','DIAGNOSTIC',{module:'config',status:'CONFIGURATION_INVALID',parameters,
+      if (parameters) logger.emit('error','DIAGNOSTIC',{module:'config',status:'CONFIGURATION_INVALID',outcome:'failed',durationMs:performance.now()-started,parameters,
         ...(error instanceof SplunkCaError ? {client:'Splunk',reason:error.reason,diagnosticCode:error.diagnosticCode} : {})});
       logger.emit('fatal', 'startup_failed', { errorCode: 'STARTUP_FAILED' });
       void logger.close(1000).then(() => { process.exitCode = 1; });

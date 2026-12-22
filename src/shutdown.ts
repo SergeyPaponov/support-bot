@@ -3,7 +3,7 @@ import type { EventEmitter } from 'node:events';
 import type { Lifecycle } from './lifecycle.js';
 import type { Logger } from './logger.js';
 import { runWithLogContext } from './observability/context.js';
-import { traceFunction } from './observability/tracing.js';
+import { traceFunction, startTask } from './observability/tracing.js';
 
 export function installShutdown(options: {
   server: Pick<Server, 'close' | 'closeAllConnections'>;
@@ -27,17 +27,20 @@ export function installShutdown(options: {
       lifecycle.drain();
       const log = logger.operation('process');
       log.log('shutdown_started', 'started');
+      const drained = startTask('shutdown','beginShutdown','DRAIN_CONNECTIONS',true);
       let closed = false;
       let idle = false;
       function complete() {
         if (finished || !closed || !idle) return;
         finished = true; cancel(); lifecycle.stop();
+        drained('completed');
         log.log('shutdown_completed', 'success');
         void logger.close(Math.min(1000, timeoutMs)).then(() => exit(0), () => exit(0));
       }
       cancel = schedule(() => {
         if (finished) return;
         finished = true; lifecycle.stop();
+        drained('failed','SHUTDOWN_TIMEOUT');
         log.log('shutdown_timeout', 'timeout', 'SHUTDOWN_TIMEOUT');
         // Never destroy active connections before the full application budget expires.
         server.closeAllConnections();

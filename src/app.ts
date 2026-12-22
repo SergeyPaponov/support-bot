@@ -8,7 +8,7 @@ import { Lifecycle } from './lifecycle.js';
 import { createLogger, safeErrorCode, type Logger } from './logger.js';
 import { incomingHttp } from './observability/http.js';
 import { getLogContext, setTransactionContext } from './observability/context.js';
-import { traceFunction } from './observability/tracing.js';
+import { traceFunction, startTask } from './observability/tracing.js';
 
 function publicError(error: unknown) {
   if (error instanceof ZodError) return { status: 400, error: { code: 'INVALID_INPUT', message: 'Invalid request fields', details: error.issues.map(i => ({ path: i.path.join('.'), message: i.message })) } };
@@ -53,23 +53,36 @@ export function createApp(config: Config, analyzer: Pick<Analyzer, 'analyzeTrans
     next();
   });
   const analyze = traceFunction('app', 'analyzeHttpRequest', async function(raw: unknown, record: ReturnType<typeof attempt>) {
+    const validate = startTask('app', 'analyzeHttpRequest', 'REQUEST_VALIDATION');
+    const finishAnalysis = logger.metrics.analysis();
+    let end = validate;
     try {
       const input = transactionAnalysisInput.parse(raw);
+      validate('completed');
+      end = startTask('app', 'analyzeHttpRequest', 'TRANSACTION_ANALYSIS', true);
       setTransactionContext(input.transaction_id);
       const result = await analyzer.analyzeTransaction(input);
+      const partial = result.warnings?.some(code => code !== 'LLM_RELEASE_PENDING' || config.LLM_MODE === 'test');
+      const outcome = partial ? 'partial' : 'completed';
+      finishAnalysis(outcome);
+      end(outcome, partial ? 'REPORT_WITH_LIMITATIONS' : undefined);
       record.finish(); return result;
     } catch (error) {
       const code = safeErrorCode(error);
+      finishAnalysis('failed');
+      end(code === 'INTERNAL_ANALYSIS_BLOCKED' ? 'blocked' : 'failed', code);
       const context = getLogContext(); if (context) context.http.errorCode = code;
       record.finish(code); throw error;
     }
   });
   app.use(traceFunction('app', 'authenticate', (req: Request, res: Response, next: NextFunction) => {
+    const auth = startTask('app', 'authenticate', 'AUTHENTICATION');
     // No browser origins are enabled. API clients use bearer authentication.
-    if (req.headers.origin) { res.status(403).json({ error: { code: 'ORIGIN_FORBIDDEN', message: 'Browser origins are not enabled' } }); return; }
+    if (req.headers.origin) { auth('blocked', 'ORIGIN_FORBIDDEN'); res.status(403).json({ error: { code: 'ORIGIN_FORBIDDEN', message: 'Browser origins are not enabled' } }); return; }
     const actual = createHash('sha256').update(req.headers.authorization ?? '').digest();
     const expected = createHash('sha256').update(`Bearer ${config.SERVER_API_KEY}`).digest();
-    if (!timingSafeEqual(actual, expected)) { res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Bearer authentication required' } }); return; }
+    if (!timingSafeEqual(actual, expected)) { auth('blocked', 'UNAUTHORIZED'); res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Bearer authentication required' } }); return; }
+    auth('completed');
     next();
   }));
   app.use(express.json({ limit: '32kb' }));

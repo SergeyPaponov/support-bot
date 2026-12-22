@@ -1,6 +1,7 @@
 import { performance } from 'node:perf_hooks';
+import { safeErrorCode } from './logger.js';
 import { ServiceError } from './contracts.js';
-import { markPrivateHttpError } from './observability/errors.js';
+import { markPrivateHttpError, upstreamCause } from './observability/errors.js';
 import { getLogger } from './observability/context.js';
 import { traceFunction } from './observability/tracing.js';
 
@@ -16,10 +17,11 @@ type ResponseOptions = {
 export const requestText = traceFunction('http', 'requestText', async function(fetcher: Fetch, name: string, url: string,
   init: RequestInit, timeout: number, options: ResponseOptions = {}): Promise<string> {
   const logger = getLogger(), started = performance.now();
-  const metadata = { method: init.method ?? 'GET', url, upstreamService: name,
+  const finish = logger?.metrics.upstream();
+  const metadata = { module: 'http', functionName: 'requestText', method: init.method ?? 'GET', url, upstreamService: name,
     ...(options.retryAttempt === undefined ? {} : { retryAttempt: options.retryAttempt }) };
   let status: number | null = null;
-  logger?.emit('info', 'HTTP_REQUEST_OUT', metadata);
+  logger?.emit('info', 'HTTP_REQUEST_OUT', { ...metadata, outcome: 'started' });
   try {
     const response = await fetcher(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(timeout) });
     status = response.status;
@@ -65,11 +67,20 @@ export const requestText = traceFunction('http', 'requestText', async function(f
     const bytes = Buffer.concat(chunks), text = bytes.toString('utf8');
     options.validateBody?.(text);
     if (options.logResponseBody !== false && logger?.wantsBody(status)) logger.writeBody('HTTP_RESPONSE_BODY_IN', { ...metadata, status }, logger.prepareBody(bytes, true, response.headers.get('content-type') ?? undefined));
+    finish?.('completed');
     return text;
   } catch (caught) {
+    finish?.('failed');
+    const originalCode = upstreamCause(caught);
+    if (options.sanitizeTransportError && originalCode) {
+      logger?.emit('warn', 'UPSTREAM_CAUSE', { ...metadata, status, originalCode,
+        stage: 'BEFORE_MAPPING', durationMs: performance.now() - started });
+    }
     const error = options.sanitizeTransportError?.(caught) ?? caught;
     if (options.logResponseBody === false) markPrivateHttpError(error);
     logger?.emit('error', 'HTTP_UPSTREAM_ERROR', { ...metadata, status, durationMs: performance.now() - started,
+      outcome: 'failed', originalCode, mappedCode: error instanceof ServiceError
+        ? (error.code === 'LLM_FAILED' ? 'LLM_FAILED' : safeErrorCode(error)) : 'UPSTREAM_UNAVAILABLE',
       suppressErrorBodies: options.logResponseBody === false, error });
     if (error instanceof ServiceError) throw error;
     const wrapped = new ServiceError('UPSTREAM_UNAVAILABLE', `${name} request failed or timed out`, 502, { cause: error });

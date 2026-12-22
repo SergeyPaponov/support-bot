@@ -84,3 +84,25 @@ export function withoutPrivateBodyText(text: string) {
   return (result + text.slice(offset)).replace(/\b(?:request[_-]?body|response[_-]?body|body|payload|data)\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\r\n;,]+)/gi,
     match => match.slice(0, match.search(/[:=]/) + 1) + ' [omitted:authentication-body]');
 }
+
+// Private transports may discard the original error. Only fixed platform
+// codes can cross that boundary, never arbitrary messages or error objects.
+const networkCodes = new Set([
+  'ETIMEDOUT','UND_ERR_CONNECT_TIMEOUT','UND_ERR_HEADERS_TIMEOUT','UND_ERR_BODY_TIMEOUT','ABORT_ERR',
+  'ENOTFOUND','EAI_AGAIN','ECONNRESET','ECONNREFUSED','EPIPE','ENETUNREACH','EHOSTUNREACH',
+  'CERT_HAS_EXPIRED','CERT_NOT_YET_VALID','ERR_TLS_CERT_ALTNAME_INVALID','ERR_TLS_HANDSHAKE_TIMEOUT',
+  'DEPTH_ZERO_SELF_SIGNED_CERT','SELF_SIGNED_CERT_IN_CHAIN','UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'UNABLE_TO_GET_ISSUER_CERT','UNABLE_TO_VERIFY_LEAF_SIGNATURE','ERR_SSL_CERTIFICATE_VERIFY_FAILED',
+  'ERR_SSL_WRONG_VERSION_NUMBER','ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE','ERR_TLS_CERT_SIGNATURE_ALGORITHM_UNSUPPORTED',
+  'UPSTREAM_HTTP_ERROR','UPSTREAM_EMPTY','UPSTREAM_TOO_LARGE','LLM_RESPONSE_TOO_LARGE',
+]);
+export function upstreamCause(error: unknown) {
+  const code = diagnosticErrorCode(error);
+  if (typeof code === 'string' && networkCodes.has(code)) return code;
+  try {
+    const name = error && typeof error === 'object' && property(error, 'name').value;
+    if (name === 'TimeoutError') return 'ETIMEDOUT';
+    if (name === 'AbortError') return 'ABORT_ERR';
+  } catch { /* opaque error */ }
+  return undefined;
+}

@@ -1,3 +1,4 @@
+import { startTask, skipTask, observeStep } from './observability/tracing.js';
 import { beginFinalAnalysis } from './llm/private-analysis.js';
 import type { Fetch } from './http.js';
 import { getLogger } from './observability/context.js';
@@ -71,10 +72,8 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
   const mapping = { SPLUNK_INDEX_APIC, SPLUNK_INDEX_ACE, SPLUNK_MAX_EVENTS, SPLUNK_MAX_RESPONSE_BYTES };
   const {transactionId,from,to} = search;
   const warnings = new Set<string>(['LLM_RELEASE_PENDING']);
-  const progress=(stage:string,start?:number)=>getLogger()?.emit('debug','DIAGNOSTIC',{
-    module:'splunk-first',functionName:'splunkFirst',stage,durationMs:start===undefined?undefined:performance.now()-start});
-  const correlationStart=performance.now();
-  progress('CORRELATION_STARTED');
+  const task=(name:string)=>startTask('splunk-first','splunkFirst',name);
+  const skip=(name:string,reason:string)=>skipTask('splunk-first','splunkFirst',name,reason);
   const rows: SplunkRow[] = [];
   const analyticsRefs = new Map<string,string>();
   const ref = (id:string)=>analyticsRefs.get(id) ?? id;
@@ -89,7 +88,8 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
     rows.push(row);
   }
   function chain() {
-    return buildTransactionContext(rows,transactionId,mapping,'error-details','CHECKED',policy.limits,config.APIC_TRANSACTION_FIELD==='transaction_id');
+    return observeStep('splunk-first','chain','CORRELATION',()=>
+      buildTransactionContext(rows,transactionId,mapping,'error-details','CHECKED',policy.limits,config.APIC_TRANSACTION_FIELD==='transaction_id'));
   }
   // Preserve multiplicity within each result. Overlapping searches are not independent observations.
   async function discover(id: string) {
@@ -129,9 +129,13 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
       w.eventId===e.id && (w.code==='OPAQUE_RAW' || w.code==='RAW_LIMIT'))));
   if (!apic.length || current.context.dataAvailability.apiIdentity!=='OBSERVED' || missingErrorDetails) {
     let logs: LogEntry[];
-    try { logs = await providers.apiConnectEvents(search); }
+    const complete=task('ANALYTICS_ENRICHMENT');
+    try {
+      logs = await providers.apiConnectEvents(search);
+      complete(logs.length?'completed':'partial',logs.length?undefined:'NO_ANALYTICS_EVENTS');
+    }
     catch {
-      diagnostic('apiConnectEvents','ANALYTICS_UNAVAILABLE');
+      complete('failed','ANALYTICS_UNAVAILABLE');
       if (!current.context.events.length)
         throw new ServiceError('ANALYTICS_UNAVAILABLE','API Connect Analytics unavailable');
       logs=[];
@@ -171,14 +175,11 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
       analytics++;
     }
     current = chain();
-  }
+  } else skip('ANALYTICS_ENRICHMENT','SPLUNK_EVIDENCE_SUFFICIENT');
   await expand();
   if (current.context.normalizationWarnings.some(w=>w.code==='RAW_LIMIT')) throw blocked();
   if (!current.context.events.some(e=>e.source!=='UNKNOWN')) throw incomplete();
 
-  progress('CORRELATION_COMPLETED',correlationStart);
-  const started=performance.now();
-  progress('INTERNAL_ANALYSIS_STARTED');
   const {snapshot,analysis:result,finish}=(() => {
     try { return beginFinalAnalysis(config,policy,mapping,JSON.stringify({results:rows}),transactionId,rules,fetcher); }
     catch (error) {
@@ -194,7 +195,10 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
     ({id:eventId,source:'api-connect',data:metadata}));
   let apiId = 'UNKNOWN', spec: string|undefined;
   const plan = result.analysisPlan;
+  const identityDone=task('API_IDENTITY');
+  let swaggerDone:ReturnType<typeof task>|undefined;
   const withhold=(stage:string,code:string)=>{
+    identityDone('blocked',code);
     apiId='UNKNOWN';
     warnings.add('IDENTITY_WITHHELD');
     diagnostic(stage,code);
@@ -234,8 +238,11 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
           if (!permitted([resolved.apiId,target.name,target.version!,target.org,target.catalog,
             ...target.orgAliases,...target.catalogAliases])) withhold(stage,'IDENTITY_TARGET_WITHHELD');
           else {
+            identityDone('completed');
             stage='retrieveSwagger';
+            swaggerDone=task('SWAGGER_RETRIEVAL');
             spec=JSON.stringify(await providers.spec(resolved.apiId,target));
+            swaggerDone('completed');
             apiId=resolved.apiId;
           }
         }
@@ -246,7 +253,8 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
         warnings.add(error.code);
         withhold(stage,error.code);
       } else if (stage==='resolveTransactionApi' || stage==='retrieveSwagger') {
-        diagnostic(stage,'SWAGGER_UNAVAILABLE');
+        if (swaggerDone) swaggerDone('failed','SWAGGER_UNAVAILABLE');
+        else identityDone('failed','SWAGGER_UNAVAILABLE');
         if (plan.swagger==='REQUIRED') throw unavailable();
         warnings.add('SWAGGER_UNAVAILABLE');
       } else {
@@ -263,23 +271,24 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
     }
   } else {
     warnings.add('API_IDENTITY_'+result.apiIdentity);
-    diagnostic('apiIdentity','API_IDENTITY_UNRESOLVED');
+    identityDone('partial','API_IDENTITY_UNRESOLVED');
     if (plan.swagger==='REQUIRED' && config.LLM_MODE!=='test') throw unavailable();
   }
+  identityDone('completed');
+  if (!swaggerDone) skip('SWAGGER_RETRIEVAL',plan.swagger==='NOT_REQUIRED'?'NOT_REQUIRED':
+    warnings.has('SWAGGER_UNAVAILABLE')?'RESOLUTION_FAILED':'IDENTITY_UNAVAILABLE');
   if (apiId==='UNKNOWN' && plan.swagger!=='NOT_REQUIRED') warnings.add('SWAGGER_UNAVAILABLE');
   const {validation,mismatch,enrich} = await finish(spec).catch(()=>{
     diagnostic('localValidation','ANALYSIS_FAILED');
     throw failed();
   });
-  progress('CONTRACT_'+validation.status);
-  progress('INTERNAL_ANALYSIS_COMPLETED',started);
   if (validation.limitation) warnings.add(validation.limitation);
   for (const code of result.limitations) {
     warnings.add(code);
     if (/^(NO_APIC|NO_ACE|MISSING_|CORRELATION_|UNVERIFIED_|UNCERTAIN_|LOCAL_DETAILS|UNKNOWN_)/.test(code))
       warnings.add('CHAIN_INCOMPLETE');
   }
-  let analysis = [
+  let analysis = observeStep('splunk-first','splunkFirst','REPORT_GENERATION',()=>[
     '### '+result.outcome,
     ...result.observations.map(o=>'- '+o.eventType+(o.httpStatus ? ' HTTP '+o.httpStatus : '')+' ('+ref(o.eventId)+')'),
     ...result.diagnoses.map(d=>'- '+d.category+' ('+ref(d.eventId)+', '+d.categoryConfidence+')'),
@@ -287,26 +296,26 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
     '- '+plan.strategy,
     '- Contract validation '+validation.status,
     ...validation.findings.filter(f=>f.result==='fail').map(f=>'- Failed '+f.constraint),
-  ].join('\n');
+  ].join('\n'));
   if (config.LLM_MODE==='test') {
     warnings.delete('LLM_RELEASE_PENDING');
-    const enrichmentStart=performance.now();
+    const enriched=task('LLM_ENRICHMENT');
     try {
-      progress('VERIFIED_ANALYSIS_REUSED');
+      getLogger()?.emit('debug','DIAGNOSTIC',{module:'splunk-first',stage:'VERIFIED_ANALYSIS_REUSED'});
       const output=await enrich();
-      progress('LLM_ENRICHMENT_COMPLETED',enrichmentStart);
+      enriched('completed');
       analysis+='\n\n### Supplementary LLM recommendations (unverified hypotheses)\n'+output;
     } catch (error) {
       const code=error instanceof ServiceError && ['LLM_RELEASE_PENDING','LLM_RESPONSE_TOO_LARGE','LLM_FAILED'].includes(error.code)
         ? error.code : 'LLM_OUTBOUND_BLOCKED';
       warnings.add(code);
-      progress('LLM_ENRICHMENT_FAILED',enrichmentStart);
+      enriched(code==='LLM_FAILED'||code==='LLM_RESPONSE_TOO_LARGE'?'failed':'blocked',code);
       const stage=error instanceof ServiceError && error.code==='INTERNAL_ANALYSIS_BLOCKED'
         ? 'LLM_EVIDENCE_UNVERIFIED' : 'LLM_OUTBOUND_BLOCKED';
       if (code==='LLM_OUTBOUND_BLOCKED')
         getLogger()?.emit('warn','LLM_REQUEST_BLOCKED',{module:'llm',errorCode:stage});
     }
-  }
+  } else skip('LLM_ENRICHMENT','LLM_DISABLED');
   return {transactionId,apiId,analysis,sources:{splunk,apiConnect:analytics,
     specification:spec ? 'API Connect' : plan.swagger==='NOT_REQUIRED' ? 'Not required' : 'Unavailable'},warnings:[...warnings]};
 }
