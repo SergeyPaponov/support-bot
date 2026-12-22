@@ -1,44 +1,49 @@
 {
   "schemaVersion": 1,
-  "taskId": "CR-SWAGGER-001",
-  "workPackage": "WP7.5",
+  "taskId": "CR-OBSERVABILITY-001",
+  "workPackage": "WP7.6",
   "taskStatus": "ACTIVE",
   "developmentState": "ACTIVE",
-  "baseCommit": "ad59c2e60a8716cd7258af5b1dcab911d2d00650",
+  "baseCommit": "b0172eb18ece15d5ecce26385fa108faabe6e3b1",
   "authorizedPaths": [
-    "src/llm/swagger-context.ts",
-    "src/llm/private-analysis.ts",
-    "src/llm/context-builder.ts",
-    "src/llm/outbound-security-gate.ts",
-    "test/swagger-context.test.ts",
-    "test/swagger-projection.test.ts",
-    "src/splunk-first.ts",
-    "src/config.ts",
-    "src/runtime.ts",
     "src/logger.ts",
+    "src/observability/config.ts",
+    "src/observability/tracing.ts",
+    "src/observability/errors.ts",
+    "src/observability/http.ts",
+    "src/observability/metrics.ts",
+    "src/runtime.ts",
+    "src/app.ts",
+    "src/shutdown.ts",
+    "src/http.ts",
+    "src/splunk-first.ts",
+    "src/llm/private-analysis.ts",
+    ".env.example",
+    "README.md",
+    "test/wp76-observability.test.ts",
+    "test/wp76-metrics.test.ts",
+    "src/config.ts",
     "src/apic-analytics.ts",
     "src/providers.ts",
-    "src/observability/config.ts",
     "test/wp7.test.ts"
   ],
   "intendedScope": [
-    "WP7.5 only. Require independent owner confirmation of the policy SHA before implementation. Only the first six paths may change.",
-    "Improve extractSwaggerContext and contractForLLM for operation resolution, effective media types, parameter overrides, bounded local references and safe DIAGNOSTIC events.",
-    "Option B: extend buildOutbound, specSchema and checkWire for a minimal default-deny projection. Require existing structure, constraintFields where applicable and policy authorization at each original source path. Limit additions to approved request and response media types, nested request constraints, numeric and structural bounds, safe formats, arrays, nullable, additionalProperties and semantically faithful supported compositions.",
-    "Adapt Swagger expectations only for the approved contract change, including inherited and overridden media types. Add synthetic extraction and decoded attachment regressions.",
-    "Historical exceptions only, no new edits: src/splunk-first.ts, src/config.ts, src/runtime.ts, src/logger.ts, src/apic-analytics.ts, src/providers.ts, src/observability/config.ts, test/wp7.test.ts."
+    "WP7.6 only. Require independent owner approval of this policy SHA before implementation. Only the first 16 paths may change.",
+    "Extend createLogger, loggingConfigSchema, traceFunction, error diagnostics and incomingHttp using existing Pino and AsyncLocalStorage. Add LOG_FORMAT=json (default) or pretty for console, keeping rotating files JSON Lines. Document configuration and OpenShift usage.",
+    "Instrument startRuntime, createApp, attempt, authentication, validation, installShutdown, requestText, splunkFirst and private analysis boundaries for safe stage outcomes and durations only.",
+    "Add bounded in-process metrics and synthetic tests for metrics and observability.",
+    "Historical exceptions only, no new edits: src/config.ts, src/apic-analytics.ts, src/providers.ts, test/wp7.test.ts."
   ],
   "prohibitedChanges": [
-    "No new disclosure permissions, environment variables, identity files, changes to standard sanitization policy or automatic disclosure. Withhold descriptions, patterns, enum values, operation paths, API identifiers, examples, secrets and runtime configuration from the projection. Never forward full or extracted documents.",
-    "No weakening of existing tests, mandatory evidence checks, credential discovery, authorization, outbound or response protection. No changes to local validation, required Swagger behavior, specification retrieval, deterministic analysis, REST, TLS, token management or logging architecture.",
-    "No parallel extractor, remote reference fetching, live services, new dependencies, governance edits during implementation, unrelated work or WP7.6. No implementation commit, push, merge or deployment without separate authorization."
+    "No changes to existing defaults, security restrictions, masking guarantees, private body restrictions, REST contracts, evidence handling, search, correlation, deterministic analysis, Swagger extraction or disclosure, TLS, token management, LLM authorization, response protection or production restrictions.",
+    "No logging raw arguments, results, protected data, credentials or prohibited bodies. No duplicate analysis, new logging pipeline, unbounded labels, public metrics endpoint, dashboard, new dependencies or live corporate calls.",
+    "No weakened tests, governance edits during implementation, unrelated work, WP7.7 or WP7.8. No implementation commit, push, merge or deployment without separate owner authorization."
   ],
   "acceptanceCriteria": [
-    "Use confirmed APIC HTTP 400 or 422 with verified API and version, consistent method and unambiguous exact or template path. Preserve original documents and WP7.4 single deterministic analysis.",
-    "Support Swagger 2.0 and OpenAPI 3.0 and 3.1. Preserve effective consumes and produces including empty overrides without JSON substitution, content media types, parameter inheritance, request and relevant error schemas, business keys, untrusted schema descriptions and original validation semantics internally.",
-    "Retain only necessary local dependencies with escaped pointers and safe cycles. Apply size, depth and node limits. Exclude unrelated operations, examples, deployment and security metadata. Reject unsafe or unresolved references.",
-    "Keep optional failures partial with explicit limitations, never claim unverified validation. Log safe stage, outcome, reason, duration and sizes without sensitive values.",
-    "Test original immutability, denied and permitted projections, unsupported and ambiguous inputs, decoded second Base64 attachment and serialized wire checks, protected values, single-use capabilities, response protection and analysis invocation counts."
+    "One masked event model for JSON and pretty console output. Mask before formatting, truncation and transport. Preserve concurrent request and span isolation, existing body limits, 2 MiB LLM response cap, bounded queues, five files of 5 MiB, fallback, graceful flushing, health and readiness. Logging failures must not fail analysis.",
+    "Trace significant runtime, function and task boundaries and all 14 owner-specified analysis stages without duplication or execution changes. Record safe reasons and durations for completed, skipped, blocked, failed and partial outcomes. Distinguish withheld context from connector rejection.",
+    "Preserve safe upstream causes before mapping, method, safe URL, status, timing, TLS and timeout diagnostics and mapped codes. Verify authentication, authorization, local Splunk opt-out, release, sanitization, outbound gate and response protection diagnostics.",
+    "Bound HTTP, analysis, upstream and LLM counts, failures, partial outcomes, active analyses, security blocks, duration aggregates and uptime independently of log level. Use only fixed low-cardinality dimensions. Verify WP7.1 through WP7.5 behavior and original Swagger policy pointers."
   ],
   "requiredValidation": [
     "npm run typecheck",
@@ -46,18 +51,78 @@
     "npm run lint --if-present",
     "npm test",
     "node --test scripts/check-change-scope.test.mjs",
-    "node --import tsx --test test/swagger-context.test.ts test/swagger-projection.test.ts test/wp6.test.ts test/analysis-flow.test.ts test/vertex-poc.test.ts test/wp7.test.ts",
+    "node --import tsx --test test/wp76-observability.test.ts test/wp76-metrics.test.ts test/logging.test.ts test/targeted-masking.test.ts test/http-observability.test.ts test/llm-observability.test.ts test/logger-lifecycle.test.ts test/observability.test.ts test/shutdown.test.ts test/configuration.test.ts test/wp7.test.ts test/wp6.test.ts test/analysis-flow.test.ts test/swagger-context.test.ts test/swagger-projection.test.ts test/credential-discovery.test.ts test/splunk-tls.test.ts test/vertex-poc.test.ts",
     "git diff --check",
     "Run trusted checker 86cf0bb427428ee1227ec0d3bd7af75ffff82379 with the owner-confirmed policy before implementation, after each correction and at completion. Verify historical-only paths with git diff --exit-code against baseCommit."
   ],
   "maxCorrectionCycles": 3,
-  "ownerApprovalReference": "OWNER:CR-SWAGGER-001:Owner accepted WP7.4 at ad59c2e60a8716cd7258af5b1dcab911d2d00650 and approved the six WP7.5 files, option B under existing default-deny permissions, corresponding secure Swagger test adaptations and separate policy commit and push.",
+  "ownerApprovalReference": "OWNER:CR-OBSERVABILITY-001:Owner accepted WP7.5 at b0172eb18ece15d5ecce26385fa108faabe6e3b1 and approved 16 implementation paths, 11 frozen exceptions, LOG_FORMAT, pretty and JSON output, bounded metrics and separate policy commit and push. Preserve security restrictions and existing defaults.",
   "approvedExceptions": [
     {
-      "changeRequestId": "CR-FLOW-001",
+      "changeRequestId": "CR-OBSERVABILITY-001",
+      "componentId": "ANALYTICS",
+      "path": "src/http.ts",
+      "approvalReference": "OWNER:CR-OBSERVABILITY-001:Approved WP7.6 observability only for ANALYTICS at src/http.ts on b0172eb18ece15d5ecce26385fa108faabe6e3b1"
+    },
+    {
+      "changeRequestId": "CR-OBSERVABILITY-001",
+      "componentId": "TOKEN",
+      "path": "src/http.ts",
+      "approvalReference": "OWNER:CR-OBSERVABILITY-001:Approved WP7.6 observability only for TOKEN at src/http.ts on b0172eb18ece15d5ecce26385fa108faabe6e3b1"
+    },
+    {
+      "changeRequestId": "CR-OBSERVABILITY-001",
+      "componentId": "LOGGING",
+      "path": "src/logger.ts",
+      "approvalReference": "OWNER:CR-OBSERVABILITY-001:Approved WP7.6 observability only for LOGGING at src/logger.ts on b0172eb18ece15d5ecce26385fa108faabe6e3b1"
+    },
+    {
+      "changeRequestId": "CR-OBSERVABILITY-001",
+      "componentId": "LOGGING",
+      "path": "src/observability/config.ts",
+      "approvalReference": "OWNER:CR-OBSERVABILITY-001:Approved WP7.6 observability only for LOGGING at src/observability/config.ts on b0172eb18ece15d5ecce26385fa108faabe6e3b1"
+    },
+    {
+      "changeRequestId": "CR-OBSERVABILITY-001",
+      "componentId": "LOGGING",
+      "path": "src/observability/errors.ts",
+      "approvalReference": "OWNER:CR-OBSERVABILITY-001:Approved WP7.6 observability only for LOGGING at src/observability/errors.ts on b0172eb18ece15d5ecce26385fa108faabe6e3b1"
+    },
+    {
+      "changeRequestId": "CR-OBSERVABILITY-001",
+      "componentId": "LOGGING",
+      "path": "src/observability/http.ts",
+      "approvalReference": "OWNER:CR-OBSERVABILITY-001:Approved WP7.6 observability only for LOGGING at src/observability/http.ts on b0172eb18ece15d5ecce26385fa108faabe6e3b1"
+    },
+    {
+      "changeRequestId": "CR-OBSERVABILITY-001",
+      "componentId": "LOGGING",
+      "path": "src/observability/tracing.ts",
+      "approvalReference": "OWNER:CR-OBSERVABILITY-001:Approved WP7.6 observability only for LOGGING at src/observability/tracing.ts on b0172eb18ece15d5ecce26385fa108faabe6e3b1"
+    },
+    {
+      "changeRequestId": "CR-OBSERVABILITY-001",
+      "componentId": "LIFECYCLE",
+      "path": "src/app.ts",
+      "approvalReference": "OWNER:CR-OBSERVABILITY-001:Approved WP7.6 observability only for LIFECYCLE at src/app.ts on b0172eb18ece15d5ecce26385fa108faabe6e3b1"
+    },
+    {
+      "changeRequestId": "CR-OBSERVABILITY-001",
+      "componentId": "LIFECYCLE",
+      "path": "src/runtime.ts",
+      "approvalReference": "OWNER:CR-OBSERVABILITY-001:Approved WP7.6 observability only for LIFECYCLE at src/runtime.ts on b0172eb18ece15d5ecce26385fa108faabe6e3b1"
+    },
+    {
+      "changeRequestId": "CR-OBSERVABILITY-001",
+      "componentId": "LIFECYCLE",
+      "path": "src/shutdown.ts",
+      "approvalReference": "OWNER:CR-OBSERVABILITY-001:Approved WP7.6 observability only for LIFECYCLE at src/shutdown.ts on b0172eb18ece15d5ecce26385fa108faabe6e3b1"
+    },
+    {
+      "changeRequestId": "CR-OBSERVABILITY-001",
       "componentId": "WP7",
       "path": "src/splunk-first.ts",
-      "approvalReference": "OWNER:CR-FLOW-001:Approved WP7 orchestration, optional enrichment and verified analysis reuse at src/splunk-first.ts on b122f4cc67e6ce2ccd028c7dec7b2957137c183b"
+      "approvalReference": "OWNER:CR-OBSERVABILITY-001:Approved WP7.6 observability only for WP7 at src/splunk-first.ts on b0172eb18ece15d5ecce26385fa108faabe6e3b1"
     },
     {
       "changeRequestId": "CR-TLS-001",
@@ -72,18 +137,6 @@
       "approvalReference": "OWNER:CR-TLS-001:Approved Splunk TLS only for ANALYTICS at src/config.ts on c64e2640b87c60e27892dbc07f2ef2564b025dfd"
     },
     {
-      "changeRequestId": "CR-TLS-001",
-      "componentId": "LIFECYCLE",
-      "path": "src/runtime.ts",
-      "approvalReference": "OWNER:CR-TLS-001:Approved Splunk TLS only for LIFECYCLE at src/runtime.ts on c64e2640b87c60e27892dbc07f2ef2564b025dfd"
-    },
-    {
-      "changeRequestId": "CR-TLS-001",
-      "componentId": "LOGGING",
-      "path": "src/logger.ts",
-      "approvalReference": "OWNER:CR-TLS-001:Approved Splunk TLS only for LOGGING at src/logger.ts on c64e2640b87c60e27892dbc07f2ef2564b025dfd"
-    },
-    {
       "changeRequestId": "CR-CONFIG-001",
       "componentId": "ANALYTICS",
       "path": "src/apic-analytics.ts",
@@ -94,12 +147,6 @@
       "componentId": "ANALYTICS",
       "path": "src/providers.ts",
       "approvalReference": "OWNER:CR-CONFIG-001:Approved configuration-only exception for ANALYTICS at src/providers.ts on c22f95a7d86bfdff8e44a95f2094defbc270dc5d"
-    },
-    {
-      "changeRequestId": "CR-CONFIG-001",
-      "componentId": "LOGGING",
-      "path": "src/observability/config.ts",
-      "approvalReference": "OWNER:CR-CONFIG-001:Approved configuration-only exception for LOGGING at src/observability/config.ts on c22f95a7d86bfdff8e44a95f2094defbc270dc5d"
     },
     {
       "changeRequestId": "CR-LLM-005",
