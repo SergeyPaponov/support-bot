@@ -207,6 +207,7 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
     withhold('apiIdentity','IDENTITY_EVIDENCE_INCOMPLETE');
     warnings.add('CHAIN_INCOMPLETE');
   } else if (result.apiIdentity==='OBSERVED') {
+    let resolutionFailed=false;
     let stage='transactionApiIdentity';
     let guard:Dispatcher|undefined;
     const tokens=new Registry(new Budget(policy));
@@ -238,7 +239,6 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
           if (!permitted([resolved.apiId,target.name,target.version!,target.org,target.catalog,
             ...target.orgAliases,...target.catalogAliases])) withhold(stage,'IDENTITY_TARGET_WITHHELD');
           else {
-            identityDone('completed');
             stage='retrieveSwagger';
             swaggerDone=task('SWAGGER_RETRIEVAL');
             spec=JSON.stringify(await providers.spec(resolved.apiId,target));
@@ -254,7 +254,7 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
         withhold(stage,error.code);
       } else if (stage==='resolveTransactionApi' || stage==='retrieveSwagger') {
         if (swaggerDone) swaggerDone('failed','SWAGGER_UNAVAILABLE');
-        else identityDone('failed','SWAGGER_UNAVAILABLE');
+        else resolutionFailed=true;
         if (plan.swagger==='REQUIRED') throw unavailable();
         warnings.add('SWAGGER_UNAVAILABLE');
       } else {
@@ -265,6 +265,9 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
       try {
         if (apiId!=='UNKNOWN' && !permitted([apiId])) withhold('restDisclosure','IDENTITY_REST_WITHHELD');
       } catch { withhold('restDisclosure','IDENTITY_INSPECTION_FAILED'); }
+      // A Management call may have acquired a token matching the REST identifier.
+      if (resolutionFailed) identityDone('failed','SWAGGER_UNAVAILABLE');
+      else identityDone('completed');
       guard?.clear();
       tokens.clear();
       seenTokens.clear();
@@ -274,7 +277,6 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
     identityDone('partial','API_IDENTITY_UNRESOLVED');
     if (plan.swagger==='REQUIRED' && config.LLM_MODE!=='test') throw unavailable();
   }
-  identityDone('completed');
   if (!swaggerDone) skip('SWAGGER_RETRIEVAL',plan.swagger==='NOT_REQUIRED'?'NOT_REQUIRED':
     warnings.has('SWAGGER_UNAVAILABLE')?'RESOLUTION_FAILED':'IDENTITY_UNAVAILABLE');
   if (apiId==='UNKNOWN' && plan.swagger!=='NOT_REQUIRED') warnings.add('SWAGGER_UNAVAILABLE');
@@ -288,15 +290,7 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
     if (/^(NO_APIC|NO_ACE|MISSING_|CORRELATION_|UNVERIFIED_|UNCERTAIN_|LOCAL_DETAILS|UNKNOWN_)/.test(code))
       warnings.add('CHAIN_INCOMPLETE');
   }
-  let analysis = observeStep('splunk-first','splunkFirst','REPORT_GENERATION',()=>[
-    '### '+result.outcome,
-    ...result.observations.map(o=>'- '+o.eventType+(o.httpStatus ? ' HTTP '+o.httpStatus : '')+' ('+ref(o.eventId)+')'),
-    ...result.diagnoses.map(d=>'- '+d.category+' ('+ref(d.eventId)+', '+d.categoryConfidence+')'),
-    ...(mismatch ? ['- ACCOUNT_IDENTIFIER_MISMATCH'] : []),
-    '- '+plan.strategy,
-    '- Contract validation '+validation.status,
-    ...validation.findings.filter(f=>f.result==='fail').map(f=>'- Failed '+f.constraint),
-  ].join('\n'));
+  let supplement='';
   if (config.LLM_MODE==='test') {
     warnings.delete('LLM_RELEASE_PENDING');
     const enriched=task('LLM_ENRICHMENT');
@@ -304,7 +298,7 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
       getLogger()?.emit('debug','DIAGNOSTIC',{module:'splunk-first',stage:'VERIFIED_ANALYSIS_REUSED'});
       const output=await enrich();
       enriched('completed');
-      analysis+='\n\n### Supplementary LLM recommendations (unverified hypotheses)\n'+output;
+      supplement='\n\n### Supplementary LLM recommendations (unverified hypotheses)\n'+output;
     } catch (error) {
       const code=error instanceof ServiceError && ['LLM_RELEASE_PENDING','LLM_RESPONSE_TOO_LARGE','LLM_FAILED'].includes(error.code)
         ? error.code : 'LLM_OUTBOUND_BLOCKED';
@@ -315,7 +309,21 @@ export async function splunkFirst(config: Config, providers: Providers, search: 
       if (code==='LLM_OUTBOUND_BLOCKED')
         getLogger()?.emit('warn','LLM_REQUEST_BLOCKED',{module:'llm',errorCode:stage});
     }
-  } else skip('LLM_ENRICHMENT','LLM_DISABLED');
-  return {transactionId,apiId,analysis,sources:{splunk,apiConnect:analytics,
-    specification:spec ? 'API Connect' : plan.swagger==='NOT_REQUIRED' ? 'Not required' : 'Unavailable'},warnings:[...warnings]};
+  } else {
+    for (const stage of ['LLM_ENRICHMENT','LLM_RELEASE','LLM_EVIDENCE','SWAGGER_EXTRACTION','SANITIZATION',
+      'OUTBOUND_WIRE','LLM_RELEASE_RECHECK','LLM_REQUEST','LLM_RESPONSE_VALIDATION']) skip(stage,'LLM_DISABLED');
+  }
+  return observeStep('splunk-first','splunkFirst','REPORT_GENERATION',()=>{
+    const analysis = [
+      '### '+result.outcome,
+      ...result.observations.map(o=>'- '+o.eventType+(o.httpStatus ? ' HTTP '+o.httpStatus : '')+' ('+ref(o.eventId)+')'),
+      ...result.diagnoses.map(d=>'- '+d.category+' ('+ref(d.eventId)+', '+d.categoryConfidence+')'),
+      ...(mismatch ? ['- ACCOUNT_IDENTIFIER_MISMATCH'] : []),
+      '- '+plan.strategy,
+      '- Contract validation '+validation.status,
+      ...validation.findings.filter(f=>f.result==='fail').map(f=>'- Failed '+f.constraint),
+    ].join('\n') + supplement;
+    return {transactionId,apiId,analysis,sources:{splunk,apiConnect:analytics,
+      specification:spec ? 'API Connect' : plan.swagger==='NOT_REQUIRED' ? 'Not required' : 'Unavailable'},warnings:[...warnings]};
+  });
 }

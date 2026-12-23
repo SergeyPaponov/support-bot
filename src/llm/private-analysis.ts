@@ -138,14 +138,16 @@ export function beginFinalAnalysis(server:Config,policy:Policy,mapping:Options['
   async function finish(spec?:string) {
     if (finalized) throw failure();
     finalized=true;
-    const validated=startTask('analysis','localValidation','CONTRACT_VALIDATION');
+    const validated=analysis.analysisPlan.swagger==='NOT_REQUIRED' ? undefined :
+      startTask('analysis','localValidation','CONTRACT_VALIDATION');
     let validation:Validation;
     try {
       validation=await localValidation(snapshot,analysis.analysisPlan,spec,options.policy.limits);
-      validated(validation.limitation?'partial':analysis.analysisPlan.swagger==='NOT_REQUIRED'?'skipped':'completed',
+      if (validated) validated(validation.limitation?'partial':'completed',
         validation.limitation ?? validation.status);
+      else skipTask('analysis','localValidation','CONTRACT_VALIDATION','NOT_REQUIRED');
     } catch (error) {
-      validated('failed','ANALYSIS_FAILED');
+      validated?.('failed','ANALYSIS_FAILED');
       throw error;
     }
     const mismatch=accountMismatch(snapshot);
@@ -153,7 +155,13 @@ export function beginFinalAnalysis(server:Config,policy:Policy,mapping:Options['
     async function enrich() {
       if (consumed || options.server.LLM_MODE!=='test') throw failure();
       consumed=true;
-      const flow=privateFlow(options,fetcher,{snapshot,analysis,validation,mismatch});
+      // Count failures at their owning stage only. Later stages report their own rejections.
+      let flow:ReturnType<typeof privateFlow>;
+      try { flow=privateFlow(options,fetcher,{snapshot,analysis,validation,mismatch}); }
+      catch (error) {
+        getLogger()?.metrics.blockLlm();
+        throw error;
+      }
       const handle=await flow.analyze(text,id,spec);
       return flow.send(flow.prepare(handle));
     }
@@ -195,6 +203,7 @@ function privateFlow(options:Options,fetcher:Fetch,verified?:Verified) {
 
   async function analyze(text:string,id:string,spec?:string):Promise<InternalAnalysisResult> {
     const permit=testMode ? authorize('LLM_RELEASE') : undefined;
+    const evidence=startTask('llm','analyze','LLM_EVIDENCE');
     try {
       if (permit && (server.SPLUNK_INDEX_APIC!==mapping.SPLUNK_INDEX_APIC ||
           server.SPLUNK_INDEX_ACE!==mapping.SPLUNK_INDEX_ACE || !permit.field || permit.endpoint!==url)) throw failure();
@@ -236,10 +245,15 @@ function privateFlow(options:Options,fetcher:Fetch,verified?:Verified) {
         }
       }
       sessions.set(handle,{permit,snapshot:disclosure,summary,contract:contractForLLM(snapshot,spec,policy.limits,validation,analysis),tokens});
+      evidence('completed');
       const settle=getLogger()?.settleOutput;
       if (settle) await settle();
       return handle;
-    } catch { throw failure('INTERNAL_ANALYSIS_BLOCKED'); }
+    } catch {
+      evidence('blocked','LLM_EVIDENCE_UNVERIFIED');
+      getLogger()?.metrics.blockLlm();
+      throw failure('INTERNAL_ANALYSIS_BLOCKED');
+    }
   }
 
   function inspect(handle:InternalAnalysisResult) {
@@ -255,15 +269,16 @@ function privateFlow(options:Options,fetcher:Fetch,verified?:Verified) {
     sessions.delete(handle);
     let guard:Registry|undefined;
     let stage='DISCLOSURE_PROJECTION';
+    let sanitize:ReturnType<typeof startTask>|undefined;
+    let wire:ReturnType<typeof startTask>=()=>{};
     try {
       if (!state) throw failure();
       const {snapshot,summary,contract,tokens,permit}=state;
-      logger?.emit('debug','DIAGNOSTIC',{module:'llm',functionName:'prepare',stage:'SANITIZATION_STARTED',outcome:'started'});
+      sanitize=startTask('llm','prepare','SANITIZATION');
       const pending=withDisclosure({policy,config:server,tokens,context:snapshot.context,evidence:snapshot.evidence},
         (safe,scan,retain)=>{
-          logger?.emit('debug','DIAGNOSTIC',{module:'llm',functionName:'prepare',stage:'SANITIZATION_COMPLETED',
-            outcome:safe.sanitizationReport.detailsWithheld?'partial':'completed',
-            durationMs:performance.now()-started});
+          sanitize?.(safe.sanitizationReport.detailsWithheld?'partial':'completed',
+            safe.sanitizationReport.detailsWithheld?'DETAILS_WITHHELD':undefined);
           stage='CONTEXT_PROJECTION';
           const docs=buildOutbound(safe,snapshot.view,summary.analysis,summary.validation,contract,!!summary.findings.length,policy,permit?.disclosure ?? allow);
           if (contract && !docs[1].available) logger?.emit('warn','DIAGNOSTIC',{module:'llm',functionName:'buildOutbound',
@@ -273,8 +288,9 @@ function privateFlow(options:Options,fetcher:Fetch,verified?:Verified) {
           stage='STATIC_RECOMMENDATIONS';
           scan(JSON.stringify(recommendations));
           stage='OUTBOUND_WIRE';
-          logger?.emit('debug','DIAGNOSTIC',{module:'llm',functionName:'prepare',stage,outcome:'started'});
+          wire=startTask('llm','prepare',stage);
           const body=checkWire(serializeRequest(docs,maximum),docs,scan,maximum);
+          wire('completed');
           stage='RESPONSE_GUARD';
           guard=retain();
           // Include withheld diagnostic strings even when their key was not a known credential alias.
@@ -297,6 +313,8 @@ function privateFlow(options:Options,fetcher:Fetch,verified?:Verified) {
       logger?.metrics.blockLlm();
       logger?.emit('debug','DIAGNOSTIC',{module:'llm',functionName:'prepare',stage,
         reasonCode:'OUTBOUND_BLOCKED',durationMs:performance.now()-started});
+      if (stage==='DISCLOSURE_PROJECTION') sanitize?.('blocked','SANITIZATION_REJECTED');
+      if (stage==='OUTBOUND_WIRE') wire('blocked','OUTBOUND_BLOCKED');
       logger?.emit('warn','LLM_GATE_DECISION',{module:'llm',functionName:'prepare',stage:'OUTBOUND_DISCLOSURE',outcome:'blocked',status:'BLOCKED',
         errorCode:'OUTBOUND_BLOCKED',durationMs:performance.now()-started});
       throw failure();
@@ -306,7 +324,10 @@ function privateFlow(options:Options,fetcher:Fetch,verified?:Verified) {
   async function send(request:ApprovedRequest) {
     const pending=requests.get(request);
     requests.delete(request);
-    if (!pending) throw failure();
+    if (!pending) {
+      getLogger()?.metrics.blockLlm();
+      throw failure();
+    }
     const {body,guard,refs,permit}=pending;
     const logger=getLogger();
     const started=performance.now();
@@ -361,8 +382,9 @@ function privateFlow(options:Options,fetcher:Fetch,verified?:Verified) {
       return output;
     } catch (error) {
       finishRequest?.('failed');
-      validated?.('blocked',tooLarge?'LLM_RESPONSE_TOO_LARGE':reason);
-      if (reason==='LLM_RESPONSE_REJECTED') logger?.metrics.blockLlm();
+      const rejected=!tooLarge && reason==='LLM_RESPONSE_REJECTED';
+      validated?.(rejected?'blocked':'failed',tooLarge?'LLM_RESPONSE_TOO_LARGE':reason);
+      if (rejected) logger?.metrics.blockLlm();
       if (tooLarge) logger?.emit('warn','LLM_RESPONSE_LIMIT',{errorCode:'LLM_RESPONSE_TOO_LARGE',limitBytes:maximum});
       const pendingRelease=error instanceof ServiceError && error.code==='LLM_RELEASE_PENDING';
       if (pendingRelease) throw error;

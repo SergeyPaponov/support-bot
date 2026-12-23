@@ -68,6 +68,8 @@ export const requestText = traceFunction('http', 'requestText', async function(f
     options.validateBody?.(text);
     if (options.logResponseBody !== false && logger?.wantsBody(status)) logger.writeBody('HTTP_RESPONSE_BODY_IN', { ...metadata, status }, logger.prepareBody(bytes, true, response.headers.get('content-type') ?? undefined));
     finish?.('completed');
+    logger?.emit('info', 'HTTP_UPSTREAM_COMPLETED', { ...metadata, status, outcome: 'completed',
+      durationMs: performance.now() - started });
     return text;
   } catch (caught) {
     finish?.('failed');
